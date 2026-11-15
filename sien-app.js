@@ -245,16 +245,23 @@
   const originalDelete=deleteCard;deleteCard=function(id){const r=originalDelete(id);try{capture();}catch(e){error(e);}return r;};
   const originalDecks=saveUserDecks;saveUserDecks=function(...args){const r=originalDecks(...args);queueMicrotask(()=>{try{capture();}catch(e){error(e);}});return r;};
   const originalSave=$('btnDoSaveCard')?.onclick;if(originalSave)$('btnDoSaveCard').onclick=function(...args){const r=originalSave.apply(this,args);try{capture();}catch(e){error(e);}return r;};
-  window.SienApp={capture,sync,setAppearance(value){
+  window.SienApp={capture,sync,async setHostConnection(value){
+    // An old in-flight response must finish before it can save its old token.
+    while(activeSync||exitSync)await (activeSync||exitSync);
+    const cfg=getGistConfig();
+    if(cfg?.gistId&&cfg.gistId!==value.gistId||cfg?.username&&cfg.username.toLowerCase()!==value.username.toLowerCase())return null;
+    if(cfg?.token===value.token&&cfg.gistId===value.gistId)return false;
+    saveGistConfig({...cfg,...value});return true;
+  },setAppearance(value){
     if(!ready){toast('데이터를 불러온 뒤 테마를 바꿔 주세요.');return;}
     const previous=sharedAppearance;sharedAppearance=S.appearance(value);
     try{capture();receiveAppearance(sharedAppearance);renderHome();}catch(e){sharedAppearance=previous;error(e);}
   },diagnostics:()=>diagnostics.read(),async boot(){
     installDiagnostics();
     try{
+      if(window.SienHostConnection)await window.SienHostConnection;
       buildEngine();
       const cached=await idbGet(CACHE)||empty();
-      const config=getGistConfig();if(config?.gistId&&config.username){await loadFiles(config);const savedOrder=fileCache.get('sien-anki-order-v1.json');if(savedOrder)SienAnki.setImport(savedOrder.value);}
       // Import a browser's pre-journal sessions once, at the oldest logical time.
       // Per-field clocks let later shared edits/deletions win over this migration.
       if(!cached.learning){
@@ -262,6 +269,7 @@
         const e={id:'migration-'+crypto.randomUUID(),at:1,change};localStorage.setItem(PENDING+e.id,JSON.stringify(e));
       }
       const local=S.merge(cached,[{schema:1,kind:'journal',deviceId:'local',sequence:0,events:pending()}]);clock=local.clock;apply(local.payload,local.deleted);ready=true;
+      const config=getGistConfig();if(config?.gistId&&config.username){await loadFiles(config);const savedOrder=fileCache.get('sien-anki-order-v1.json');if(savedOrder)SienAnki.setImport(savedOrder.value);}
       if(getGistConfig()?.token)await sync(false);
     }catch(e){error(e);}
   }};

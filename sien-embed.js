@@ -2,6 +2,21 @@
   if(new URLSearchParams(location.search).get('embedded')!=='obsidian'||window.parent===window)return;
   document.documentElement.classList.add('sien-embedded');
   let host=null,pending=null;
+  const connectionRequest=crypto.randomUUID();let finishConnection,waitingForHost=true;
+  window.SienHostConnection=new Promise(resolve=>{finishConnection=()=>{waitingForHost=false;resolve();};setTimeout(finishConnection,2000);});
+  async function receiveConnection(d){
+    const value=d.connection;
+    if(d.requestId!==connectionRequest||!value||typeof value.token!=='string'||!value.token||value.token.length>512||!/^[A-Za-z0-9_]+$/.test(value.token)||!/^[a-f0-9]{32}$/.test(value.gistId||'')||!/^[A-Za-z0-9][A-Za-z0-9-]{0,38}$/.test(value.username||''))return;
+    const initial=waitingForHost,changed=await SienApp.setHostConnection(value);
+    if(changed===null){
+      finishConnection();toast('현재 학습 계정과 Obsidian의 연결이 다릅니다. 기존 기록을 보호하기 위해 자동 변경하지 않았습니다.');return;
+    }
+    finishConnection();if(!changed||initial)return;
+    // The initial boot owns its first download. Later rotations use the existing
+    // journal transport and retain its cooldown, outbox and single-flight guard.
+    if(window.sienBootComplete)await executeGistSync(true);
+    else window.addEventListener('sien-boot-complete',()=>{void executeGistSync(true);},{once:true});
+  }
   // Keep the study tab contained. Only the parent plugin can open a linked note.
   window.open=()=>{toast('학습 탭에서는 외부 창을 열지 않습니다.');return null;};
   const nativeRender=SienRender.render;
@@ -51,6 +66,7 @@
       const c=cur();if(c)decorate($('cFront'),c,'f');return;
     }
     if(!host||event.origin!==host.origin)return;
+    if(d?.type==='sien-study-connection'){await receiveConnection(d);return;}
     if(d?.type==='sien-note-result'&&d.requestId===pending?.requestId&&d.status==='error'){
       resumeOwnPause();toast(d.message||'원본 노트를 열지 못했습니다.');return;
     }
@@ -60,6 +76,6 @@
       refresh();
     }
   });
-  parent.postMessage({type:'sien-study-ready'},'*');
+  parent.postMessage({type:'sien-study-ready',connectionRequest},'*');
 })();
 

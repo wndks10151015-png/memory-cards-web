@@ -15636,7 +15636,7 @@ window.addEventListener('DOMContentLoaded', async()=>{
     await SienApp.boot();
     normalizeSessions();
   } catch(e) { showBanner(e.message||'초기화 실패',false); }
-  finally { $('loading').style.display='none'; if(!curSess)go('scrHome'); renderHome(); window.sienBootComplete=true; }
+  finally { $('loading').style.display='none'; if(!curSess)go('scrHome'); renderHome(); window.sienBootComplete=true;window.dispatchEvent(new Event('sien-boot-complete')); }
 });
 
 /* ═══════════════════════════════════════════════════════════════════════════════════════
@@ -18750,7 +18750,7 @@ setTimeout(safeHideLoading, 1500);
 <script src="sien-anki-ui.js?v=20261021-22"></script>
 <script src="sien-anki-options.js?v=20261021-22"></script>
 <script src="sien-sessions.js?v=20261021-22"></script>
-<script src="sien-app.js?v=20261021-22"></script>
-<script src="sien-embed.js?v=20261021-22"></script>
+<script src="sien-app.js?v=20261115-23"></script>
+<script src="sien-embed.js?v=20261115-23"></script>
 </body>
 </html>
