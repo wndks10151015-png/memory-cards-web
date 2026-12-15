@@ -1,3 +1,4 @@
+import { openProgress } from './sien-translation-progress.js?v=20261216-2';
 import {
   normalize,
   unique,
@@ -8,11 +9,11 @@ import {
   utf8,
   crc32,
   buildNotes,
-} from './sien-translation-notes.js?v=20261216-1';
+} from './sien-translation-notes.js?v=20261216-2';
 // Loaded once by the existing study menu. Documents and drafts stay out of the card sync payload.
 const host = document.getElementById('translationRoot');
 const root = host.attachShadow({ mode: 'open' });
-root.innerHTML = `<link rel="stylesheet" href="./sien-translation.css?v=20261216-1">
+root.innerHTML = `<link rel="stylesheet" href="./sien-translation.css?v=20261216-2">
 <main>
  <header class="row">
   <div class="title"><button id="home" class="ghost" aria-label="홈으로"><i data-i="left"></i></button><h1 id="heading">번역 연습</h1></div>
@@ -140,36 +141,54 @@ let state = initial(),
   fileWarning = '',
   timer,
   dir = null;
-let loaded = null;
-try {
-  loaded = localStorage.getItem(dataKey);
-  if (loaded) {
-    const parsed = JSON.parse(loaded);
-    if (
-      !Array.isArray(parsed.entries) ||
-      !Array.isArray(parsed.books) ||
-      !parsed.books.length ||
-      !parsed.rows?.[parsed.index]
-    )
-      throw Error();
-    state = parsed;
-  }
-} catch {
-  storageWarning =
-    '저장된 데이터를 읽지 못했습니다. 이전 기록을 보호하기 위해 이번 작업은 ZIP으로 저장해 주세요.';
-}
+let progressStore,
+  lastChange,
+  saving = 0,
+  nextOrder = 0;
+const bySentence = new Map(),
+  byWord = new Map();
 const row = () => state.rows[state.index];
-const entriesFor = (i) => state.entries.filter((e) => e.i === i);
+const entriesFor = (i) => bySentence.get(i) ?? [];
 const values = (i) => [samples[i][0], state.rows[i].draft, samples[i][1]];
-function groups() {
-  const map = new Map();
-  for (const entry of state.entries) {
-    const key = normalize(entry.word);
-    if (!map.has(key)) map.set(key, []);
-    map.get(key).push(entry);
+const groups = () => [...byWord.values()];
+function indexEntries() {
+  bySentence.clear();
+  byWord.clear();
+  for (const e of state.entries) {
+    if (e.order === undefined) e.order = nextOrder;
+    nextOrder = Math.max(nextOrder, e.order + 1);
+    const key = normalize(e.word);
+    if (!byWord.has(key)) byWord.set(key, []);
+    if (!bySentence.has(e.i)) bySentence.set(e.i, []);
+    byWord.get(key).push(e);
+    bySentence.get(e.i).push(e);
   }
-  return [...map.values()];
 }
+const record = (i) => ({ i, row: state.rows[i], entries: entriesFor(i) });
+function signature() {
+  return JSON.stringify([state.index, state.books, record(state.index)]);
+}
+function save(also = []) {
+  if (storageWarning || !progressStore) return;
+  const next = signature();
+  if (!also.length && lastChange === next) return;
+  lastChange = next;
+  const changes = unique([state.index, ...also]).map(record);
+  saving++;
+  warn();
+  progressStore
+    .save(state.index, state.books, changes)
+    .catch((err) => {
+      storageWarning ||= err?.message?.includes('다른 창')
+        ? err.message
+        : '진행도 저장을 마치지 못했습니다. 새 입력은 따로 복사하고 브라우저 저장 공간을 확인해 주세요.';
+    })
+    .finally(() => {
+      saving--;
+      warn();
+    });
+}
+
 function warn() {
   $('alert').textContent = [storageWarning, fileWarning].filter(Boolean).join(' ');
   $('alert').hidden = !$('alert').textContent;
@@ -179,31 +198,15 @@ function warn() {
       (el) =>
         (el.textContent = storageWarning
           ? '브라우저 저장 중단'
-          : dir
-            ? '폴더 연결됨 · ' + folder
-            : '이 브라우저에 자동 저장'),
+          : saving
+            ? '저장 중…'
+            : dir
+              ? '폴더 연결됨 · ' + folder
+              : '이 브라우저에 저장됨'),
     );
   root
     .querySelectorAll('.files')
     .forEach((el) => (el.innerHTML = icon('folder') + (dir ? '저장 폴더 관리' : '옵시디언에 저장')));
-}
-function save() {
-  if (!storageWarning) {
-    try {
-      if (localStorage.getItem(dataKey) !== loaded)
-        storageWarning = '다른 창에서 기록이 변경됐습니다. 이 창의 표현을 ZIP으로 받은 뒤 새로 열어 주세요.';
-      else {
-        const text = JSON.stringify(state);
-        if (loaded !== text) {
-          localStorage.setItem(dataKey, text);
-          loaded = text;
-        }
-      }
-    } catch {
-      storageWarning = '브라우저에 저장할 수 없어요. 창을 닫기 전에 표현 노트를 ZIP으로 받아 주세요.';
-    }
-  }
-  warn();
 }
 // Browser confirm dialogs are suppressed in cross-origin Obsidian frames.
 function ask(message) {
@@ -300,7 +303,7 @@ function sourceHeader() {
   const i = state.index,
     b = book(),
     n = Object.keys(state.rows).filter((k) => book(+k) === b && state.rows[k].shown).length,
-    total = groups().length;
+    total = byWord.size;
   $('heading').textContent = inDictionary ? '표현 사전' : '번역 연습';
   $('sub').textContent =
     b.id === 'sample' && matchMedia('(max-width:1090px)').matches ? '자료 선택' : b.title;
@@ -314,7 +317,8 @@ function sourceHeader() {
   $('next').disabled = atEnd(i);
   $('bookTitle').textContent = b.title;
   $('bookTitle').title = b.title;
-  $('progress').textContent = n + ' / ' + b.count.toLocaleString('ko-KR');
+  $('progress').textContent =
+    '비교 완료 ' + n.toLocaleString('ko-KR') + ' / ' + b.count.toLocaleString('ko-KR') + '문장';
   $('count').textContent = total;
   const progress = root.querySelector('progress');
   progress.max = b.count;
@@ -369,20 +373,56 @@ function cacheBook(id, items) {
   });
 }
 async function boot() {
+  root.querySelector('main').inert = true;
+  $('stage').textContent = '진행도를 불러오는 중입니다.';
   try {
+    progressStore = await openProgress();
+    const restored = await progressStore.load();
+    const previous = restored ? null : localStorage.getItem(dataKey);
+    if (restored || previous) {
+      const data = restored ?? JSON.parse(previous);
+      if (
+        !Array.isArray(data.entries) ||
+        !Array.isArray(data.books) ||
+        !data.books.length ||
+        !data.rows?.[data.index]
+      )
+        throw Error('Invalid progress');
+      state = data;
+    }
     for (const b of state.books.slice(1)) {
       const stored = await cacheBook(b.id);
       if (stored?.length !== b.count) throw Error('Missing material');
       stored.forEach((item, i) => (samples[b.start + i] = item));
     }
-  } catch {
-    storageWarning = '자료 저장소를 읽을 수 없습니다. 이전 자료를 보호하기 위해 현재 창의 저장을 중단합니다.';
-    state = initial();
-    state.books = [{ ...sampleSource }];
+    indexEntries();
+    if (previous) {
+      // Keep the legacy snapshot until the new transaction has succeeded.
+      await progressStore.save(
+        state.index,
+        state.books,
+        Object.keys(state.rows).map((k) => record(+k)),
+        true,
+      );
+      if (localStorage.getItem(dataKey) === previous) localStorage.removeItem(dataKey);
+    }
+    lastChange = signature();
+  } catch (err) {
+    storageWarning = err?.message?.includes('다른 창')
+      ? err.message
+      : '이전 진행도나 자료를 읽을 수 없어 자동 저장을 중단했습니다. 사이트 데이터와 저장 공간을 확인해 주세요.';
+    if (!samples[state.index] || !state.rows[state.index]) {
+      state = initial();
+      state.books = [{ ...sampleSource }];
+      indexEntries();
+    }
   }
+  root.querySelector('main').inert = false;
+  warn();
   touchRow(state.index);
   render();
 }
+
 let selection = [],
   pendingBook = null,
   ticket = 0;
@@ -402,7 +442,9 @@ function openLibrary() {
       esc(b.category) +
       ' · ' +
       b.count.toLocaleString('ko-KR') +
-      '문장</small>' +
+      '문장 · ' +
+      ((b.at || 0) + 1).toLocaleString('ko-KR') +
+      '번째에서 이어서</small>' +
       (book() === b ? icon('check') : '');
     btn.onclick = () => gotoBook(b);
     $('libraryList').append(btn);
@@ -676,7 +718,7 @@ root.addEventListener('keyup', (e) => {
 });
 function hints(term) {
   const word = normalize(term);
-  const saved = state.entries.find((e) => normalize(e.word) === word);
+  const saved = byWord.get(word)?.[0];
   return {
     reading:
       saved?.reading ??
@@ -748,6 +790,7 @@ function composer() {
     '<button type="submit" class="primary" id="register">저장</button></div>' +
     '<datalist id="titles">' +
     groups()
+      .slice(-100)
       .map((g) => '<option value="' + esc(g[0].word) + '">')
       .join('') +
     '</datalist>' +
@@ -823,7 +866,7 @@ function candidate() {
     learn: f.learn.trim(),
   };
   for (const key of names) e[key] = e[key].trim();
-  const same = state.entries.filter((g) => g.id !== e.edit && normalize(e.word) === normalize(g.word));
+  const same = (byWord.get(normalize(e.word)) ?? []).filter((g) => g.id !== e.edit);
   if (same.length) e.word = same[0].word;
   const duplicate = same.find((g) => g.i === e.i && g.jp === e.jp && g.learn === e.learn);
   let error = '',
@@ -873,11 +916,18 @@ function register() {
   Object.assign(data, meta);
   if (!data.pub && samples[data.i][1].includes(data.learn)) data.pub = data.learn;
   if (!data.mine && state.rows[data.i].draft.includes(data.learn)) data.mine = data.learn;
-  for (const other of same) Object.assign(other, meta);
+  const touched = [];
+  for (const other of same) {
+    if (other.reading !== meta.reading || other.part !== meta.part || other.level !== meta.level) {
+      Object.assign(other, meta);
+      touched.push(other.i);
+    }
+  }
   if (old) state.entries.splice(state.entries.indexOf(old), 1, data);
   else state.entries.push(data);
+  indexEntries();
   row().form = blank();
-  save();
+  save(touched);
   sourceHeader();
   composer();
   savedList();
@@ -936,9 +986,10 @@ async function removeEntry(id) {
   if (!(await ask('사전에서 ‘' + e.word + '’의 이 기록을 삭제할까요? 이미 저장한 파일은 남아 있어요.')))
     return;
   state.entries.splice(idx, 1);
+  indexEntries();
   if (state.rows[e.i].form.edit === id) state.rows[e.i].form = blank();
   sourceHeader();
-  save();
+  save([e.i]);
   listResults();
   toast('사전에서 기록을 삭제했어요.');
 }
@@ -952,7 +1003,9 @@ function renderDictionary() {
   $('back').onclick = () => go(state.index);
   listResults();
 }
-function listResults() {
+function listResults(pageNumber = 0) {
+  if (typeof pageNumber !== 'number') pageNumber = 0;
+  const pageSize = 40;
   const q = normalize($('query').value),
     kind = $('filter').value;
   const list = groups()
@@ -976,8 +1029,10 @@ function listResults() {
       ),
     )
     .filter((g) => g.length);
+  pageNumber = Math.min(pageNumber, Math.max(0, Math.ceil(list.length / pageSize) - 1));
   $('results').innerHTML = list.length
     ? list
+        .slice(pageNumber * pageSize, (pageNumber + 1) * pageSize)
         .map(
           (g) =>
             '<details class="lex" ' +
@@ -1002,6 +1057,26 @@ function listResults() {
         ? '검색어나 기록 유형을 바꿔 보세요.'
         : '번역을 비교하고 마음에 남은 표현을 등록해 보세요.') +
       '</p></section>';
+  if (list.length > pageSize) {
+    $('results').insertAdjacentHTML(
+      'beforeend',
+      '<div class="row"><button id="previousResults">이전</button><span>' +
+        (pageNumber + 1) +
+        ' / ' +
+        Math.ceil(list.length / pageSize) +
+        '</span><button id="nextResults">다음</button></div>',
+    );
+    $('previousResults').disabled = pageNumber === 0;
+    $('nextResults').disabled = (pageNumber + 1) * pageSize >= list.length;
+    $('previousResults').onclick = () => {
+      listResults(pageNumber - 1);
+      host.scrollTo(0, 0);
+    };
+    $('nextResults').onclick = () => {
+      listResults(pageNumber + 1);
+      host.scrollTo(0, 0);
+    };
+  }
   root.querySelectorAll('[data-edit]').forEach((b) => (b.onclick = () => editEntry(b.dataset.edit)));
   root.querySelectorAll('[data-remove]').forEach((b) => (b.onclick = () => removeEntry(b.dataset.remove)));
 }

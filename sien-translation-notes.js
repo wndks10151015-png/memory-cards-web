@@ -117,7 +117,12 @@ function exampleId(i, book, samples) {
 }
 
 function buildNotes({ entries, groups, book, samples, bounds, resolveMeta }) {
-  const entriesFor = (i) => entries.filter((e) => e.i === i);
+  const indexed = new Map();
+  for (const e of entries) {
+    if (!indexed.has(e.i)) indexed.set(e.i, []);
+    indexed.get(e.i).push(e);
+  }
+  const entriesFor = (i) => indexed.get(i);
   const files = new Map(),
     owners = new Map(),
     usedIds = new Set();
