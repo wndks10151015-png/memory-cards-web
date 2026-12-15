@@ -1,6 +1,31 @@
 (() => {
   if(new URLSearchParams(location.search).get('embedded')!=='obsidian'||window.parent===window)return;
   document.documentElement.classList.add('sien-embedded');
+  const saves=new Map();
+  function connectNotes(event,data){
+    if(data.translationNotes!==connectionRequest||!['app://obsidian.md','capacitor://localhost','http://localhost','https://localhost'].includes(event.origin))return;
+    window.SienTranslationHost={
+      save(expression){
+        return new Promise((resolve,reject)=>{
+          const requestId=crypto.randomUUID();
+          const timer=setTimeout(()=>{
+            saves.delete(requestId);
+            reject(Error('옵시디언에서 저장 결과를 받지 못했습니다. 노트를 확인한 뒤 다시 저장해 주세요.'));
+          },15000);
+          saves.set(requestId,d=>{
+            clearTimeout(timer);
+            if(d.ok&&d.path==='일본어/'+expression.target+'.md')resolve(d);
+            else reject(Error(d.message||'일본어 노트를 저장하지 못했습니다.'));
+          });
+          parent.postMessage({type:'sien-save-translation',requestId,session:connectionRequest,expression},event.origin);
+        });
+      },
+    };
+    parent.postMessage({type:'sien-translation-ready',session:connectionRequest},event.origin);
+    window.dispatchEvent(new Event('sien-translation-connected'));
+  }
+
+
   let host=null,pending=null;
   const connectionRequest=crypto.randomUUID();let finishConnection,waitingForHost=true;
   window.SienHostConnection=new Promise(resolve=>{finishConnection=()=>{waitingForHost=false;resolve();};setTimeout(finishConnection,2000);});
@@ -63,9 +88,15 @@
     const d=event.data;
     if(d?.type==='sien-study-host'&&d.sourceEditing===true){
       host={origin:event.origin,mobile:d.mobile===true};
+      connectNotes(event,d);
       const c=cur();if(c)decorate($('cFront'),c,'f');return;
     }
     if(!host||event.origin!==host.origin)return;
+    if(d?.type==='sien-translation-result'&&d.session===connectionRequest){
+      const done=saves.get(d.requestId);
+      if(done){saves.delete(d.requestId);done(d)}
+      return;
+    }
     if(d?.type==='sien-study-connection'){await receiveConnection(d);return;}
     if(d?.type==='sien-note-result'&&d.requestId===pending?.requestId&&d.status==='error'){
       resumeOwnPause();toast(d.message||'원본 노트를 열지 못했습니다.');return;

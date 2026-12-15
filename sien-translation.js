@@ -1,3 +1,4 @@
+import { folder, writeExpression } from './sien-translation-vault.js?v=20261216-3';
 import { openProgress } from './sien-translation-progress.js?v=20261216-2';
 import {
   normalize,
@@ -20,7 +21,7 @@ root.innerHTML = `<link rel="stylesheet" href="./sien-translation.css?v=20261216
   <div class="align">
    <button id="practice"><i data-i="pen"></i>번역 연습</button>
    <button id="dictionary"><i data-i="note"></i>표현 사전 <span class="count" id="count"></span></button>
-   <button class="files"><i data-i="folder"></i>옵시디언에 저장</button>
+   <button class="files"><i data-i="folder"></i>저장 설정</button>
   </div>
  </header>
  <div class="row" id="tools">
@@ -62,14 +63,14 @@ root.innerHTML = `<link rel="stylesheet" href="./sien-translation.css?v=20261216
  </div>
 </dialog>
 <dialog id="exporter" aria-labelledby="exTitle">
- <div class="row"><h2 id="exTitle">옵시디언에 저장</h2><button type="button" id="close" class="square" aria-label="닫기"><i data-i="close"></i></button></div>
+ <div class="row"><h2 id="exTitle">저장 설정</h2><button type="button" id="close" class="square" aria-label="닫기"><i data-i="close"></i></button></div>
  <p class="muted" id="summary"></p>
- <div class="option">
-  <h3>폴더에 바로 저장</h3>
-  <p>보관함의 최상위 폴더를 선택하면 그 안에 <b>번역 표현</b> 폴더를 만듭니다. 연결한 동안에는 표현을 등록하거나 수정할 때마다 파일을 저장합니다.</p>
-  <p>원문과 출판본을 예문으로 저장합니다. 내 초안과 메모는 브라우저에만 남습니다. 직접 수정한 파일은 덮어쓰지 않습니다.</p>
-  <button id="connect" class="primary"><i data-i="folder"></i>보관함 폴더 선택</button>
-  <div id="connected" hidden><p id="where"></p><div class="row wrap"><button id="sync">지금 저장</button><button id="disconnect">연결 해제</button></div></div>
+ <p>표현을 저장하면 <b>일본어</b> 폴더에 노트가 생깁니다. 같은 이름의 노트에는 뜻과 예문을 추가합니다. 내 초안과 메모는 이 브라우저에만 남습니다.</p>
+ <div class="option" id="browserOptions">
+  <h3>일본어 폴더 연결</h3>
+  <p>브라우저에서는 처음 저장할 때 옵시디언 보관함의 일본어 폴더를 선택해 주세요. 옵시디언 학습 탭에서는 바로 저장됩니다.</p>
+  <button id="connect" class="primary"><i data-i="folder"></i>일본어 폴더 선택</button>
+  <div id="connected" hidden><button id="disconnect">연결 해제</button></div>
   <p id="result" role="status"></p>
  </div>
  <div class="option">
@@ -120,7 +121,7 @@ const esc = (s) =>
 const kinds = ['어휘 선택', '문형·구문', '잘한 번역', '표현 다듬기', '오역·누락', '기타'];
 const names = ['jp', 'mine', 'pub'];
 const dataKey = 'sien.translation.practice.v1';
-const folder = '번역 표현';
+
 const blank = () => ({
   jp: '',
   mine: '',
@@ -192,21 +193,17 @@ function save(also = []) {
 function warn() {
   $('alert').textContent = [storageWarning, fileWarning].filter(Boolean).join(' ');
   $('alert').hidden = !$('alert').textContent;
-  root
-    .querySelectorAll('.storage')
-    .forEach(
-      (el) =>
-        (el.textContent = storageWarning
-          ? '브라우저 저장 중단'
-          : saving
-            ? '저장 중…'
-            : dir
-              ? '폴더 연결됨 · ' + folder
-              : '이 브라우저에 저장됨'),
-    );
-  root
-    .querySelectorAll('.files')
-    .forEach((el) => (el.innerHTML = icon('folder') + (dir ? '저장 폴더 관리' : '옵시디언에 저장')));
+  const status = storageWarning ? '브라우저 저장 중단' : saving ? '진행도 저장 중…' : '진행도 자동 저장';
+  const destination = writing
+    ? '노트 저장 중…'
+    : lastFile
+      ? lastFile + ' 저장됨'
+      : window.SienTranslationHost || dir
+        ? '옵시디언 · 일본어'
+        : embedded
+          ? '옵시디언 연결 대기'
+          : '첫 저장 시 일본어 폴더 선택';
+  root.querySelector('.storage').textContent = status + '　·　' + destination;
 }
 // Browser confirm dialogs are suppressed in cross-origin Obsidian frames.
 function ask(message) {
@@ -376,6 +373,7 @@ async function boot() {
   root.querySelector('main').inert = true;
   $('stage').textContent = '진행도를 불러오는 중입니다.';
   try {
+    if (!embedded) dir = await savedFolder().catch(() => null);
     progressStore = await openProgress();
     const restored = await progressStore.load();
     const previous = restored ? null : localStorage.getItem(dataKey);
@@ -904,7 +902,7 @@ function refresh(skip = -1) {
   save();
 }
 
-function register() {
+async function register() {
   const { e, same, error, info } = candidate();
   if (error || info) return;
   const id = e.edit,
@@ -916,6 +914,7 @@ function register() {
   Object.assign(data, meta);
   if (!data.pub && samples[data.i][1].includes(data.learn)) data.pub = data.learn;
   if (!data.mine && state.rows[data.i].draft.includes(data.learn)) data.mine = data.learn;
+  if (!(await writeEntry(data))) return;
   const touched = [];
   for (const other of same) {
     if (other.reading !== meta.reading || other.part !== meta.part || other.level !== meta.level) {
@@ -934,8 +933,6 @@ function register() {
   $('fixDraft')?.remove();
   if ($('text0').getBoundingClientRect().top < 0)
     root.querySelector('.source').scrollIntoView({ block: 'start' });
-  toast(e.word + '.md · ' + (old ? '수정했어요' : same.length ? '기록을 추가했어요' : '사전에 등록했어요'));
-  if (dir && !storageWarning) queueWrite();
 }
 function savedList() {
   const list = entriesFor(state.index);
@@ -1077,6 +1074,9 @@ function listResults(pageNumber = 0) {
       host.scrollTo(0, 0);
     };
   }
+  root
+    .querySelectorAll('[data-vault-save]')
+    .forEach((b) => (b.onclick = () => writeEntry(state.entries.find((e) => e.id === b.dataset.vaultSave))));
   root.querySelectorAll('[data-edit]').forEach((b) => (b.onclick = () => editEntry(b.dataset.edit)));
   root.querySelectorAll('[data-remove]').forEach((b) => (b.onclick = () => removeEntry(b.dataset.remove)));
 }
@@ -1091,7 +1091,9 @@ function useCase(e) {
     esc(book(e.i).title) +
     ' · ' +
     ordinal(e.i) +
-    '번째 문장</small></div><div class="align"><button class="ghost" data-edit="' +
+    '번째 문장</small></div><div class="align"><button class="ghost blue" data-vault-save="' +
+    esc(e.id) +
+    '">옵시디언에 저장</button><button class="ghost" data-edit="' +
     esc(e.id) +
     '">수정</button><button class="ghost delete" data-remove="' +
     esc(e.id) +
@@ -1193,9 +1195,9 @@ function downloadZip() {
   toast('표현 노트를 ZIP으로 묶었습니다.');
 }
 function exportInfo() {
-  const count = groups().length;
+  const count = byWord.size;
   $('summary').textContent = count
-    ? '표현 노트 ' + count + '개를 저장합니다.'
+    ? '표현 사전 · 노트 ' + count + '개'
     : '등록한 표현마다 단어 노트가 하나씩 저장됩니다.';
   $('zip').disabled = !count;
   $('downloads').replaceChildren();
@@ -1217,15 +1219,10 @@ function exportInfo() {
     };
     $('downloads').append(download, button);
   }
+  $('browserOptions').hidden = embedded;
   $('connect').hidden = !!dir;
   $('connected').hidden = !dir;
-  $('where').textContent = dir ? '연결한 폴더 · ' + dir.name + ' / ' + folder : '';
-  $('sync').disabled = !count;
-  if (!('showDirectoryPicker' in window) || !window.isSecureContext || window.top !== window.self) {
-    $('connect').disabled = true;
-    $('result').textContent =
-      '폴더 연결은 PC용 Edge 또는 Chrome에서 사이트를 직접 열어 사용하세요. 이곳에서는 아래에서 파일로 받을 수 있습니다.';
-  }
+  $('result').textContent = dir ? '일본어 폴더에 바로 저장합니다.' : '';
 }
 function openExport() {
   exportInfo();
@@ -1234,134 +1231,183 @@ function openExport() {
 root.querySelectorAll('.files').forEach((b) => (b.onclick = openExport));
 $('close').onclick = () => $('exporter').close();
 $('zip').onclick = downloadZip;
-$('disconnect').onclick = () => {
-  dir = null;
-  fileWarning = '';
-  $('result').textContent = '폴더 연결을 해제했어요.';
-  warn();
-  exportInfo();
-};
-$('sync').onclick = () => queueWrite();
-$('connect').onclick = async () => {
+$('disconnect').onclick = async () => {
   try {
-    const picked = await window.showDirectoryPicker({ mode: 'readwrite', id: 'sien-translation' });
-    if (picked.name === folder) {
-      $('result').textContent = '번역 표현 폴더의 상위 폴더를 선택해 주세요.';
-      return;
-    }
-    dir = picked;
-    exportInfo();
+    await savedFolder(null);
+    dir = null;
+    fileWarning = '';
+    lastFile = '';
     warn();
-    $('result').textContent = '이 창을 닫을 때까지 연결됩니다.';
-    if (state.entries.length) queueWrite();
-  } catch (error) {
-    $('result').textContent =
-      error.name === 'AbortError'
-        ? '폴더 선택을 취소했어요.'
-        : '이 폴더에 연결하지 못했어요. 다른 폴더를 선택하거나 ZIP으로 받아 주세요.';
+    exportInfo();
+  } catch {
+    $('result').textContent = '폴더 연결 정보를 변경할 수 없습니다.';
   }
 };
-const idFor = (root, name) => dataKey + '.file.' + root.name + '/' + name;
+$('connect').onclick = async () => {
+  try {
+    await connectFolder(true);
+    fileWarning = '';
+    lastFile = '';
+    warn();
+    exportInfo();
+  } catch (error) {
+    $('result').textContent =
+      error.name === 'AbortError' ? '폴더 선택을 취소했습니다.' : '보관함의 일본어 폴더를 선택해 주세요.';
+  }
+};
 async function digest(text) {
   const bytes = await crypto.subtle.digest('SHA-256', utf8.encode(text));
   return Array.from(new Uint8Array(bytes), (b) => b.toString(16).padStart(2, '0')).join('');
 }
-async function writeOne(root, sub, name, text) {
-  const stamp = idFor(root, name);
-  let handle,
-    prior = null;
-  try {
-    handle = await sub.getFileHandle(name);
-    prior = await (await handle.getFile()).text();
-  } catch (err) {
-    if (err.name !== 'NotFoundError') throw err;
+// A separate browser may only write to a directory authorized by its user.
+// Keep just that handle in IndexedDB. Obsidian tabs need no picker at all.
+const embedded = window.parent !== window;
+function savedFolder(handle) {
+  return new Promise((resolve, reject) => {
+    const req = indexedDB.open('sien-translation-folder', 1);
+    req.onupgradeneeded = () => req.result.createObjectStore('handles');
+    req.onerror = () => reject(req.error);
+    req.onsuccess = () => {
+      const db = req.result;
+      try {
+        const tx = db.transaction('handles', handle === undefined ? 'readonly' : 'readwrite');
+        const store = tx.objectStore('handles'),
+          r = handle === undefined ? store.get('jp') : handle ? store.put(handle, 'jp') : store.delete('jp');
+        tx.oncomplete = () => {
+          db.close();
+          resolve(r.result);
+        };
+        tx.onabort = () => {
+          db.close();
+          reject(tx.error);
+        };
+      } catch (e) {
+        db.close();
+        reject(e);
+      }
+    };
+  });
+}
+async function connectFolder(force = false) {
+  if (embedded) throw Error('일본어 학습 탭을 다시 열어 옵시디언에 연결해 주세요.');
+  if (!window.showDirectoryPicker)
+    throw Error('이 브라우저에서는 폴더를 연결할 수 없습니다. 옵시디언의 일본어 학습 탭에서 저장해 주세요.');
+  if (!force && dir) {
+    const access = { mode: 'readwrite' };
+    if (
+      !dir.queryPermission ||
+      (await dir.queryPermission(access)) === 'granted' ||
+      (await dir.requestPermission(access)) === 'granted'
+    )
+      return dir;
+    throw Error('일본어 폴더에 쓰기 권한이 필요합니다. 저장 설정에서 폴더를 다시 연결해 주세요.');
   }
-  if (prior === text) return 'same';
-  if (prior !== null) {
-    let known = null;
+  const picked = await window.showDirectoryPicker({ mode: 'readwrite', id: 'sien-japanese-notes' });
+  let sub = picked;
+  if (picked.name.normalize('NFC') !== folder) {
     try {
-      known = localStorage.getItem(stamp);
-    } catch {}
-    if (known !== (await digest(prior))) return 'skip';
-  } else handle = await sub.getFileHandle(name, { create: true });
-  if (root !== dir) return 'stop';
-  const out = await handle.createWritable();
-  try {
-    const current = await (await handle.getFile()).text();
-    if (current !== (prior ?? '') || root !== dir) {
-      await out.abort();
-      return 'skip';
+      sub = await picked.getDirectoryHandle(folder);
+    } catch {
+      throw Error('옵시디언 보관함의 일본어 폴더를 선택해 주세요.');
     }
-    await out.write(text);
-    await out.close();
-  } catch (err) {
-    try {
-      await out.abort();
-    } catch {}
-    throw err;
   }
-  try {
-    localStorage.setItem(stamp, await digest(text));
-  } catch {}
-  return 'saved';
+  dir = sub;
+  await savedFolder(dir).catch(() => {});
+  warn();
+  return dir;
 }
-let writes = Promise.resolve();
-function queueWrite() {
-  const root = dir;
-  writes = writes
-    .then(async () => {
-      if (!root || root !== dir) return;
-      if (storageWarning) {
-        $('result').textContent = storageWarning;
-        return;
+
+async function writeFolder(expression) {
+  const sub = await connectFolder();
+  return writeExpression(expression, {
+    async read(plan) {
+      try {
+        return await (await (await sub.getFileHandle(plan.name)).getFile()).text();
+      } catch (err) {
+        if (err.name === 'NotFoundError') return null;
+        throw err;
       }
-      $('result').textContent = '저장 중…';
-      const data = notes();
-      if (!data.size) return;
-      const sub = await root.getDirectoryHandle(folder, { create: true });
-      const skipped = [];
-      let updated = 0;
-      for (const [name, content] of data) {
+    },
+    async write({ plan, prior, next }) {
+      const file = await sub.getFileHandle(plan.name, { create: prior === null });
+      const out = await file.createWritable({ mode: 'exclusive' });
+      try {
+        if ((await (await file.getFile()).text()) !== (prior ?? ''))
+          throw Error('다른 곳에서 변경한 노트가 있어 저장을 멈췄습니다.');
+        await out.write(next);
+        await out.close();
+      } catch (e) {
         try {
-          const h = await sub.getFileHandle(name);
-          const prior = await (await h.getFile()).text();
-          if (prior !== content && localStorage.getItem(idFor(root, name)) !== (await digest(prior)))
-            skipped.push(name);
-        } catch (err) {
-          if (err.name !== 'NotFoundError') throw err;
-        }
+          await out.abort();
+        } catch {}
+        throw e;
       }
-      if (skipped.length) {
-        fileWarning =
-          '기존 노트를 보호하기 위해 저장을 중단했습니다. 내용을 확인해 주세요. ' + skipped.join(', ');
-        $('result').textContent = fileWarning;
-        warn();
-        return;
-      }
-      for (const [name, content] of data) {
-        if (root !== dir) return;
-        const result = await writeOne(root, sub, name, content);
-        if (result === 'skip') {
-          skipped.push(name);
-          break;
-        }
-        if (result === 'saved') updated++;
-      }
-      if (root !== dir) return;
-      fileWarning = skipped.length
-        ? '기존 파일을 보호하기 위해 일부 저장을 건너뛰었어요. ZIP과 비교해 주세요. ' + skipped.join(', ')
-        : '';
-      $('result').textContent = fileWarning || '파일 ' + data.size + '개 확인 · ' + updated + '개 저장';
-      warn();
-      if (!fileWarning) toast('번역 표현 폴더에 저장했어요.');
-    })
-    .catch(() => {
-      if (root !== dir) return;
-      fileWarning = '폴더 저장을 마치지 못했어요. 권한을 확인하거나 ZIP으로 받아 주세요.';
-      $('result').textContent = fileWarning;
-      warn();
-    });
-  return writes;
+      if ((await (await file.getFile()).text()) !== next) throw Error('파일 내용을 확인하지 못했습니다.');
+    },
+  });
 }
+function expressionPacket(entry) {
+  const i = entry.i,
+    b = book(i);
+  // Only send the selected sentence. Keep all personal drafts and memos local.
+  const items = entriesFor(i).slice();
+  const at = items.findIndex((e) => e.id === entry.id);
+  if (at < 0) items.push(entry);
+  else items[at] = entry;
+  return {
+    id: b.id,
+    number: ordinal(i),
+    category: b.category,
+    title: b.title,
+    original: samples[i][0],
+    published: samples[i][1],
+    target: entry.word,
+    items: items.map(({ word, jp, pub, learn, part, reading, level, created, offsets }) => ({
+      word,
+      jp,
+      pub,
+      learn,
+      part,
+      reading,
+      level,
+      created,
+      offsets: [offsets[0], -1, offsets[2]],
+    })),
+  };
+}
+let writing = false,
+  lastFile = '';
+async function writeEntry(entry) {
+  if (!entry || writing) return false;
+  const main = root.querySelector('main');
+  writing = true;
+  main.inert = true;
+  fileWarning = '';
+  lastFile = '';
+  warn();
+  try {
+    const packet = expressionPacket(entry);
+    const result = await (window.SienTranslationHost
+      ? window.SienTranslationHost.save(packet)
+      : writeFolder(packet));
+    lastFile = result.path;
+    toast(result.path + ' · ' + (result.changed ? '저장했습니다' : '이미 저장돼 있습니다'));
+    return true;
+  } catch (err) {
+    fileWarning =
+      err.name === 'AbortError'
+        ? '폴더 선택을 취소했습니다. 입력한 표현은 남아 있습니다.'
+        : err.name === 'Error'
+          ? err.message
+          : '노트 저장에 실패했습니다. 일본어 폴더 권한을 확인해 주세요.';
+    toast(fileWarning);
+    return false;
+  } finally {
+    writing = false;
+    main.inert = false;
+    warn();
+  }
+}
+window.addEventListener('sien-translation-connected', warn);
 
 boot();
