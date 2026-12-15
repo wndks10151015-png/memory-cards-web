@@ -5,6 +5,7 @@
   function connectNotes(event,data){
     if(data.translationNotes!==connectionRequest||!['app://obsidian.md','capacitor://localhost','http://localhost','https://localhost'].includes(event.origin))return;
     window.SienTranslationHost={
+      dictionary:data.translationDictionary===true,
       save(expression){
         return new Promise((resolve,reject)=>{
           const requestId=crypto.randomUUID();

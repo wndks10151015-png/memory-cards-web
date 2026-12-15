@@ -753,6 +753,8 @@ function pickTranslation(key, val, offset = -1, skip = -1) {
 function setMeta() {
   const meta = resolveMeta(row().form);
   for (const k of ['reading', 'part', 'level']) $(k).value = meta[k];
+  if (!meta.level && !row().form.keepLevel && $('level').querySelector('[value="auto"]'))
+    $('level').value = 'auto';
 }
 function updateField(j, value, offset = -1, skip = -1) {
   const f = row().form;
@@ -767,7 +769,9 @@ function updateField(j, value, offset = -1, skip = -1) {
   if (previous !== value) {
     delete f.part;
     delete f.level;
+    delete f.keepLevel;
     delete f.reading;
+    delete f.readings;
   }
   $('word').value = f.word;
   setMeta();
@@ -812,6 +816,7 @@ function composer() {
     '</select></label></div>' +
     '<label class="memoField">메모 <small>· 초안과 메모는 이 브라우저에만 저장됩니다.</small><textarea id="memo" rows="2" placeholder="기억할 이유를 적어 주세요."></textarea></label></div></form>';
   for (const key of [...names, 'word', 'learn', 'memo', 'kind']) $(key).value = f[key];
+  showAutoHints();
   setMeta();
   names.forEach((key, j) => ($(key).oninput = () => updateField(j, $(key).value)));
   $('learn').oninput = () => {
@@ -831,7 +836,8 @@ function composer() {
   };
   for (const key of ['reading', 'part', 'level', 'memo', 'kind'])
     $(key).oninput = () => {
-      f[key] = ['level', 'kind'].includes(key) ? Number($(key).value) : $(key).value;
+      f[key] = ['level', 'kind'].includes(key) ? Number($(key).value) || 0 : $(key).value;
+      if (key === 'level') f.keepLevel = $('level').value !== 'auto';
       refresh();
     };
   $('more').onclick = () => {
@@ -910,11 +916,11 @@ async function register() {
   if (id && !old) return;
   const data = { ...e, id: id || crypto.randomUUID(), created: old?.created || new Date().toISOString() };
   delete data.edit;
-  const meta = resolveMeta(data);
-  Object.assign(data, meta);
+  Object.assign(data, resolveMeta(data));
   if (!data.pub && samples[data.i][1].includes(data.learn)) data.pub = data.learn;
   if (!data.mine && state.rows[data.i].draft.includes(data.learn)) data.mine = data.learn;
   if (!(await writeEntry(data))) return;
+  const meta = resolveMeta(data);
   const touched = [];
   for (const other of same) {
     if (other.reading !== meta.reading || other.part !== meta.part || other.level !== meta.level) {
@@ -957,7 +963,34 @@ function savedList() {
         )
         .join('')
     : '';
-  root.querySelectorAll('[data-record]').forEach((b) => (b.onclick = () => editEntry(b.dataset.record)));
+  root.querySelectorAll('[data-record]').forEach((b, index) => {
+    b.onclick = () => editEntry(b.dataset.record);
+    const entry = list[index];
+    if (entry.reading || !Array.isArray(entry.readings) || !entry.readings.length || !window.SienTranslationHost) return;
+    const choices = document.createElement('div');
+    choices.className = 'align';
+    choices.innerHTML = '<small>발음 선택</small>';
+    for (const reading of entry.readings) {
+      const button = document.createElement('button');
+      button.className = 'ghost blue';
+      button.lang = 'ja';
+      button.textContent = reading;
+      button.onclick = async () => {
+        const updated = { ...entry, reading };
+        if (!(await writeEntry(updated))) return;
+        Object.assign(entry, updated);
+        const group = byWord.get(normalize(entry.word)) ?? [];
+        for (const item of group) {
+          if (!item.reading) item.reading = reading;
+          delete item.readings;
+        }
+        save(group.map((item) => item.i));
+        savedList();
+      };
+      choices.append(button);
+    }
+    b.after(choices);
+  });
 }
 
 async function editEntry(id) {
@@ -1362,14 +1395,15 @@ function expressionPacket(entry) {
     original: samples[i][0],
     published: samples[i][1],
     target: entry.word,
+    keepLevel: entry.keepLevel === true,
     items: items.map(({ word, jp, pub, learn, part, reading, level, created, offsets }) => ({
       word,
       jp,
       pub,
       learn,
-      part,
-      reading,
-      level,
+      part: word === entry.word ? entry.part : part,
+      reading: word === entry.word ? entry.reading : reading,
+      level: word === entry.word ? entry.level : level,
       created,
       offsets: [offsets[0], -1, offsets[2]],
     })),
@@ -1377,6 +1411,48 @@ function expressionPacket(entry) {
 }
 let writing = false,
   lastFile = '';
+function showAutoHints() {
+  if (!window.SienTranslationHost?.dictionary || !$('reading')) return;
+  $('reading').placeholder = '저장 시 자동 입력';
+  $('part').placeholder = '저장 시 자동 입력';
+  const select = $('level');
+  if (!select.querySelector('[value="auto"]')) {
+    select.add(new Option('자동 조회', 'auto'), 0);
+    if (select.value === '0' && !row().form.keepLevel) select.value = 'auto';
+  }
+}
+function applyDictionaryResult(entry, result) {
+  if (entry.reading || result.metadata?.reading) delete entry.readings;
+  else if (Array.isArray(result.readings)) {
+    entry.readings = result.readings.filter((r) => typeof r === 'string' && r.length <= 200).slice(0, 12);
+  }
+  const fields = {};
+  for (const key of ['reading', 'part']) {
+    const value = result.metadata?.[key];
+    if (!entry[key]?.trim() && typeof value === 'string' && value.trim() && value.length <= 250)
+      fields[key] = value;
+  }
+  const level = result.metadata?.level;
+  if (!entry.level && !entry.keepLevel && Number.isInteger(level) && level >= 1 && level <= 5)
+    fields.level = level;
+  if (!Object.keys(fields).length && !entry.readings?.length) return '';
+  Object.assign(entry, fields);
+  // The dictionary's re-save button works on existing records. The editor
+  // commits a new copy only after writeEntry succeeds in register().
+  const group = byWord.get(normalize(entry.word)) ?? [];
+  if (group.includes(entry)) {
+    const touched = [entry.i];
+    for (const other of group) {
+      for (const [key, value] of Object.entries(fields)) {
+        if (other[key] || (key === 'level' && other.keepLevel)) continue;
+        other[key] = value;
+        touched.push(other.i);
+      }
+    }
+    save(touched);
+  }
+  return [fields.reading, fields.part, fields.level && 'N' + fields.level].filter(Boolean).join(' · ');
+}
 async function writeEntry(entry) {
   if (!entry || writing) return false;
   const main = root.querySelector('main');
@@ -1391,7 +1467,14 @@ async function writeEntry(entry) {
       ? window.SienTranslationHost.save(packet)
       : writeFolder(packet));
     lastFile = result.path;
-    toast(result.path + ' · ' + (result.changed ? '저장했습니다' : '이미 저장돼 있습니다'));
+    const added = applyDictionaryResult(entry, result);
+    let missing = '';
+    if (entry.readings?.length)
+      missing = (inDictionary ? '번역 연습에서 ' : '저장한 표현 아래에서 ') + '발음을 선택하세요';
+    else if (result.missing?.length)
+      missing = (result.unavailable ? '사전 연결 실패 · ' : '') + result.missing.join('·') + ' 미확인';
+    toast([result.path, result.changed ? '저장했습니다' : '이미 저장돼 있습니다', added, missing]
+      .filter(Boolean).join(' · '));
     return true;
   } catch (err) {
     fileWarning =
@@ -1408,6 +1491,9 @@ async function writeEntry(entry) {
     warn();
   }
 }
-window.addEventListener('sien-translation-connected', warn);
+window.addEventListener('sien-translation-connected', () => {
+  warn();
+  showAutoHints();
+});
 
 boot();
