@@ -1797,7 +1797,7 @@ details.sc-fold+details.sc-fold{box-shadow:inset 0 .5px 0 var(--c-sep);margin-to
   .hp-views{display:block;}
   .hp-list{background:var(--c-card);border-radius:var(--r-group);box-shadow:var(--sh-card);padding:4px;}
   #scrHome .home-inner{padding-bottom:calc(62px + 24px);}
-  #tabBar{display:grid;grid-template-columns:repeat(4,1fr);position:fixed;left:var(--sp-m);right:var(--sp-m);bottom:calc(8px + env(safe-area-inset-bottom));height:62px;border-radius:31px;padding:4px;z-index:20;
+  #tabBar{display:grid;grid-template-columns:repeat(5,1fr);position:fixed;left:var(--sp-m);right:var(--sp-m);bottom:calc(8px + env(safe-area-inset-bottom));height:62px;border-radius:31px;padding:4px;z-index:20;
     background:var(--c-glass);-webkit-backdrop-filter:blur(24px) saturate(180%);backdrop-filter:blur(24px) saturate(180%);box-shadow:0 0 0 .5px var(--c-glass-ring),0 8px 28px var(--c-glass-shadow);}
   .tab{height:54px;border-radius:27px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;color:var(--c-label);font-size:10.5px;font-weight:600;}
   .tab svg{width:22px;height:22px;}
@@ -2540,6 +2540,7 @@ setTimeout(function(){
     <nav class="hs-nav"><div class="hs-grp">메뉴</div>
       <button class="hs-row" data-go="scrHome"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m3 9 9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/></svg>홈 (덱 목록)</button>
       <button class="hs-row" data-go="scrList"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="2.5"/><path d="M4 10h16M10 4v16"/></svg>탐색 (카드 브라우저)</button>
+      <button class="hs-row" data-go="scrTranslate"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9M4 15 16.5 2.5a1.6 1.6 0 0 1 2.3 0l2.7 2.7a1.6 1.6 0 0 1 0 2.3L9 20l-6 1 1-6Zm10-10 5 5"/></svg>번역 연습</button>
       <button class="hs-row" data-go="scrStats"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 20V11M11 20V5M17 20v-6"/></svg>학습 통계</button>
       <button class="hs-row" data-go="scrStudy"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="9" cy="8" r="3.2"/><path d="M3.5 19.5c.6-3.2 2.8-5 5.5-5s4.9 1.8 5.5 5"/><circle cx="17" cy="9" r="2.6"/><path d="M15.8 14.6c2.4-.3 4.3 1.2 4.8 4.4"/></svg>스터디 룸</button>
     </nav>
@@ -2647,6 +2648,7 @@ setTimeout(function(){
           <div class="hs-grp">바로가기</div>
           <div class="hp-list">
             <button class="hs-row" data-go="scrList"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="2.5"/><path d="M4 10h16M10 4v16"/></svg>탐색 (전체 카드 브라우저)</button>
+            <button class="hs-row" data-go="scrTranslate"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9M4 15 16.5 2.5a1.6 1.6 0 0 1 2.3 0l2.7 2.7a1.6 1.6 0 0 1 0 2.3L9 20l-6 1 1-6Zm10-10 5 5"/></svg>번역 연습</button>
             <button class="hs-row" data-go="scrStats"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 20V11M11 20V5M17 20v-6"/></svg>학습 통계</button>
             <button class="hs-row" data-go="scrStudy"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="9" cy="8" r="3.2"/><path d="M3.5 19.5c.6-3.2 2.8-5 5.5-5s4.9 1.8 5.5 5"/><circle cx="17" cy="9" r="2.6"/><path d="M15.8 14.6c2.4-.3 4.3 1.2 4.8 4.4"/></svg>실시간 스터디</button>
           </div>
@@ -2657,6 +2659,7 @@ setTimeout(function(){
       <nav id="tabBar">
         <button class="tab on" id="tabToday"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m3 9 9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/></svg><span>홈</span></button>
         <button class="tab" id="tabCards" data-go="scrList"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="2.5"/><path d="M4 10h16M10 4v16"/></svg><span>탐색</span></button>
+        <button class="tab" id="tabTranslate" data-go="scrTranslate"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9M4 15 16.5 2.5a1.6 1.6 0 0 1 2.3 0l2.7 2.7a1.6 1.6 0 0 1 0 2.3L9 20l-6 1 1-6Zm10-10 5 5"/></svg><span>번역</span></button>
         <button class="tab" id="tabStats" data-go="scrStats"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 20V11M11 20V5M17 20v-6"/></svg><span>통계</span></button>
         <button class="tab" id="tabSetup" data-go="setup"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.6 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.6a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg><span>설정</span></button>
       </nav>
@@ -2755,6 +2758,10 @@ setTimeout(function(){
       </div></div>
     </div>
 
+    <!-- 번역 연습 -->
+    <div class="scr" id="scrTranslate">
+      <div id="translationRoot" style="min-height:0;overflow:auto;flex:1">번역 연습을 불러오는 중입니다.</div>
+    </div>
     <!-- 통계 -->
     <div class="scr" id="scrStats">
       <div class="sub-head"><button class="tb-btn" data-go="scrHome"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg></button><div class="sub-title">통계</div></div>
@@ -10263,6 +10270,12 @@ function go(id){
     const fr = $('filterChipsRow');
     if(fr){ fr.querySelectorAll('.filter-chip').forEach(b => b.classList.remove('on')); const allBtn = fr.querySelector('[data-filter="all"]'); if(allBtn) allBtn.classList.add('on'); }
     renderList(true);
+  }
+  if(id==='scrTranslate'){
+    import('./sien-translation.js?v=20261216-1').catch(err=>{
+      console.error(err);
+      $('translationRoot').textContent='번역 연습을 열 수 없습니다. 새로고침 후 다시 시도해 주세요.';
+    });
   }
   if(id==='scrStats')renderStats();
   if(id==='scrSite') siteOpen();

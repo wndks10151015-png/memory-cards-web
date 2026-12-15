@@ -1,0 +1,1292 @@
+import {
+  normalize,
+  unique,
+  validName,
+  parseBook,
+  sourceFrom,
+  sourceList,
+  utf8,
+  crc32,
+  buildNotes,
+} from './sien-translation-notes.js?v=20261216-1';
+// Loaded once by the existing study menu. Documents and drafts stay out of the card sync payload.
+const host = document.getElementById('translationRoot');
+const root = host.attachShadow({ mode: 'open' });
+root.innerHTML = `<link rel="stylesheet" href="./sien-translation.css?v=20261216-1">
+<main>
+ <header class="row">
+  <div class="title"><button id="home" class="ghost" aria-label="홈으로"><i data-i="left"></i></button><h1 id="heading">번역 연습</h1></div>
+  <div class="align">
+   <button id="practice"><i data-i="pen"></i>번역 연습</button>
+   <button id="dictionary"><i data-i="note"></i>표현 사전 <span class="count" id="count"></span></button>
+   <button class="files"><i data-i="folder"></i>옵시디언에 저장</button>
+  </div>
+ </header>
+ <div class="row" id="tools">
+  <button class="ghost" id="choose"><i data-i="book"></i><span id="sub"></span><i data-i="more"></i><span class="load">자료 선택</span></button>
+  <div class="row" id="arrows">
+   <button id="openSentences" class="ghost" title="문장 목록에서 이동"><span id="position"></span><i data-i="more"></i></button>
+   <button class="square" id="prev" aria-label="이전 문장"><i data-i="left"></i></button>
+   <button class="square" id="next" aria-label="다음 문장"><i data-i="right"></i></button>
+  </div>
+ </div>
+ <div id="alert" role="alert" hidden></div>
+ <div id="stage"></div>
+ <div class="storage"></div>
+</main>
+<dialog id="sentences" aria-labelledby="bookTitle">
+ <div class="row"><h2 id="bookTitle"></h2><button class="square" aria-label="닫기" id="closeSentences"><i data-i="close"></i></button></div>
+ <div id="progress" class="muted"></div><progress aria-label="출판본과 비교한 문장 수"></progress>
+ <form id="jump" hidden><input aria-label="문장 번호" type="number" id="number" min="1" required><button>이동</button></form>
+ <div id="items"></div>
+</dialog>
+
+<dialog id="confirm" aria-labelledby="question"><p id="question"></p><form method="dialog" class="align"><button value="cancel">취소</button><button value="ok" class="primary">확인</button></form></dialog>
+<div id="toast" role="status" hidden></div>
+<dialog id="library" aria-labelledby="libraryTitle">
+ <div class="row"><h2 id="libraryTitle">자료 선택</h2><button class="square" aria-label="닫기" id="libraryClose"><i data-i="close"></i></button></div>
+ <div id="libraryList"></div>
+ <div class="option">
+  <h3>자료 불러오기</h3>
+  <p>옵시디언의 ‘자료’ 폴더나 원문과 번역이 담긴 .md 파일을 선택하세요. 자료는 이 브라우저에만 저장됩니다.</p>
+  <div class="align"><button id="selectFolder"><i data-i="folder"></i>폴더 열기</button><button id="selectOne">파일 열기</button></div>
+  <input type="file" webkitdirectory multiple hidden id="folderFiles"><input id="oneFile" type="file" hidden accept=".md">
+  <div id="filesInFolder" hidden><select aria-label="폴더의 파일" id="docSelect"></select></div>
+  <div id="importReview" hidden>
+   <div class="bookFields"><label>자료 종류<input id="category" list="categories" placeholder="예) 소설"></label><label>작품명<input id="workTitle"></label></div>
+   <datalist id="categories"><option>소설</option><option>드라마</option><option>영화</option><option>유튜브</option><option>애니</option><option>노래 번역</option><option>다큐멘터리</option><option>예능</option><option>칼럼</option></datalist>
+   <p>출처　<strong id="sourcePreview"></strong></p>
+   <div class="row"><small id="importCount"></small><button id="useBook" class="primary">이 자료로 연습</button></div>
+  </div><div id="importError" role="alert"></div>
+ </div>
+</dialog>
+<dialog id="exporter" aria-labelledby="exTitle">
+ <div class="row"><h2 id="exTitle">옵시디언에 저장</h2><button type="button" id="close" class="square" aria-label="닫기"><i data-i="close"></i></button></div>
+ <p class="muted" id="summary"></p>
+ <div class="option">
+  <h3>폴더에 바로 저장</h3>
+  <p>보관함의 최상위 폴더를 선택하면 그 안에 <b>번역 표현</b> 폴더를 만듭니다. 연결한 동안에는 표현을 등록하거나 수정할 때마다 파일을 저장합니다.</p>
+  <p>원문과 출판본을 예문으로 저장합니다. 내 초안과 메모는 브라우저에만 남습니다. 직접 수정한 파일은 덮어쓰지 않습니다.</p>
+  <button id="connect" class="primary"><i data-i="folder"></i>보관함 폴더 선택</button>
+  <div id="connected" hidden><p id="where"></p><div class="row wrap"><button id="sync">지금 저장</button><button id="disconnect">연결 해제</button></div></div>
+  <p id="result" role="status"></p>
+ </div>
+ <div class="option">
+  <h3>파일로 받기</h3>
+  <div id="downloads"></div>
+  <p>같은 문장의 표현들은 하나의 예문을 공유합니다. 연결된 노트를 함께 받으려면 전체 파일을 저장하세요.</p>
+  <button id="zip"><i data-i="down"></i>전체 노트 받기 (ZIP)</button>
+ </div>
+</dialog>
+`;
+root.addEventListener('keydown', (e) => {
+  if (e.key !== 'Escape' || root.querySelector('dialog[open]')) e.stopPropagation();
+});
+root.getElementById('home').onclick = () => goHome();
+function goHome() {
+  document.querySelector('#hSide [data-go="scrHome"]').click();
+}
+const $ = (id) => root.getElementById(id);
+const icons = {
+  book: '<path d="M12 6Q8 3 2 5v15q6-2 10 1 4-3 10-1V5q-6-2-10 1v15"/>',
+  pen: '<path d="M12 20h9M4 15 16.5 2.5a1.6 1.6 0 0 1 2.3 0l2.7 2.7a1.6 1.6 0 0 1 0 2.3L9 20l-6 1 1-6Zm10-10 5 5"/>',
+  note: '<rect x="5" y="3" width="15" height="18" rx="2"/><path d="M3 7h4m-4 5h4m-4 5h4m4-9h5m-5 4h4"/>',
+  down: '<path d="M12 3v12m-5-5 5 5 5-5M4 15v4q0 2 2 2h12q2 0 2-2v-4"/>',
+  left: '<path d="m15 6-6 6 6 6"/>',
+  right: '<path d="m9 6 6 6-6 6"/>',
+  more: '<path d="m6 9 6 6 6-6"/>',
+  less: '<path d="m6 15 6-6 6 6"/>',
+  check: '<path d="m4 12 5 5 11-11"/>',
+  eye: '<path d="M2 12Q12-3 22 12 12 27 2 12Z"/><circle cx="12" cy="12" r="3"/>',
+  folder:
+    '<path d="M3 5a2 2 0 0 1 2-2h5l3 4h6a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/><path d="M12 11v6m-3-3h6"/>',
+  close: '<path d="m6 6 12 12M18 6 6 18"/>',
+  add: '<path d="M5 12h14M12 5v14"/>',
+};
+const icon = (name) => '<svg aria-hidden="true" viewBox="0 0 24 24">' + icons[name] + '</svg>';
+root.querySelectorAll('[data-i]').forEach((el) => (el.outerHTML = icon(el.dataset.i)));
+
+const samples = [
+  ['駅に着くと、雨はもうやんでいた。', '역에 도착하니 비는 이미 그쳐 있었다.'],
+  ['傘を閉じて、ゆっくり歩き出した。', '우산을 접고 천천히 걷기 시작했다.'],
+];
+const esc = (s) =>
+  String(s)
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;');
+const kinds = ['어휘 선택', '문형·구문', '잘한 번역', '표현 다듬기', '오역·누락', '기타'];
+const names = ['jp', 'mine', 'pub'];
+const dataKey = 'sien.translation.practice.v1';
+const folder = '번역 표현';
+const blank = () => ({
+  jp: '',
+  mine: '',
+  pub: '',
+  word: '',
+  kind: 0,
+  keep: 'pub',
+  learn: '',
+  memo: '',
+  offsets: [-1, -1, -1],
+  edit: '',
+});
+const newRow = () => ({ draft: '', shown: false, form: blank() });
+const initial = () => ({ index: 0, rows: samples.map(newRow), entries: [] });
+let state = initial(),
+  inDictionary = false,
+  storageWarning = '',
+  fileWarning = '',
+  timer,
+  dir = null;
+let loaded = null;
+try {
+  loaded = localStorage.getItem(dataKey);
+  if (loaded) {
+    const parsed = JSON.parse(loaded);
+    if (
+      !Array.isArray(parsed.entries) ||
+      !Array.isArray(parsed.books) ||
+      !parsed.books.length ||
+      !parsed.rows?.[parsed.index]
+    )
+      throw Error();
+    state = parsed;
+  }
+} catch {
+  storageWarning =
+    '저장된 데이터를 읽지 못했습니다. 이전 기록을 보호하기 위해 이번 작업은 ZIP으로 저장해 주세요.';
+}
+const row = () => state.rows[state.index];
+const entriesFor = (i) => state.entries.filter((e) => e.i === i);
+const values = (i) => [samples[i][0], state.rows[i].draft, samples[i][1]];
+function groups() {
+  const map = new Map();
+  for (const entry of state.entries) {
+    const key = normalize(entry.word);
+    if (!map.has(key)) map.set(key, []);
+    map.get(key).push(entry);
+  }
+  return [...map.values()];
+}
+function warn() {
+  $('alert').textContent = [storageWarning, fileWarning].filter(Boolean).join(' ');
+  $('alert').hidden = !$('alert').textContent;
+  root
+    .querySelectorAll('.storage')
+    .forEach(
+      (el) =>
+        (el.textContent = storageWarning
+          ? '브라우저 저장 중단'
+          : dir
+            ? '폴더 연결됨 · ' + folder
+            : '이 브라우저에 자동 저장'),
+    );
+  root
+    .querySelectorAll('.files')
+    .forEach((el) => (el.innerHTML = icon('folder') + (dir ? '저장 폴더 관리' : '옵시디언에 저장')));
+}
+function save() {
+  if (!storageWarning) {
+    try {
+      if (localStorage.getItem(dataKey) !== loaded)
+        storageWarning = '다른 창에서 기록이 변경됐습니다. 이 창의 표현을 ZIP으로 받은 뒤 새로 열어 주세요.';
+      else {
+        const text = JSON.stringify(state);
+        if (loaded !== text) {
+          localStorage.setItem(dataKey, text);
+          loaded = text;
+        }
+      }
+    } catch {
+      storageWarning = '브라우저에 저장할 수 없어요. 창을 닫기 전에 표현 노트를 ZIP으로 받아 주세요.';
+    }
+  }
+  warn();
+}
+// Browser confirm dialogs are suppressed in cross-origin Obsidian frames.
+function ask(message) {
+  const dialog = $('confirm');
+  $('question').textContent = message;
+  dialog.returnValue = '';
+  return new Promise((resolve) => {
+    dialog.onclose = () => resolve(dialog.returnValue === 'ok');
+    dialog.showModal();
+  });
+}
+function toast(s) {
+  clearTimeout(timer);
+  $('toast').textContent = s;
+  $('toast').hidden = false;
+  timer = setTimeout(() => ($('toast').hidden = true), 2600);
+}
+function go(i, dict = false) {
+  if (!samples[i]) return;
+  if ($('sentences').open) $('sentences').close();
+  touchRow(i);
+  book(i).at = i - book(i).start;
+  state.index = i;
+  inDictionary = dict;
+  render();
+  host.scrollTo(0, 0);
+}
+$('prev').onclick = () => go(state.index - 1);
+$('next').onclick = () => go(state.index + 1);
+$('practice').onclick = () => go(state.index);
+$('dictionary').onclick = () => go(state.index, true);
+function render() {
+  sourceHeader();
+  $('stage').classList.toggle('active', !inDictionary && row().shown);
+  if (inDictionary) renderDictionary();
+  else renderExercise();
+  save();
+}
+function bounds(text, entry, j) {
+  const str = entry[names[j]];
+  if (!str) return null;
+  let off = entry.offsets[j];
+  if (off < 0 || text.slice(off, off + str.length) !== str) off = text.indexOf(str);
+  return off < 0 ? null : [off, off + str.length];
+}
+function highlight(text, j, f, saved = []) {
+  const selected = bounds(text, f, j),
+    ranges = saved.map((r) => bounds(text, r, j)).filter(Boolean);
+  const pts = unique([0, text.length, ...(selected || []), ...ranges.flat()]).sort((a, b) => a - b);
+  return pts
+    .slice(1)
+    .map((end, k) => {
+      const start = pts[k],
+        t = esc(text.slice(start, end));
+      if (selected && start >= selected[0] && end <= selected[1]) return '<mark>' + t + '</mark>';
+      return ranges.some(([a, b]) => start >= a && end <= b) ? '<u>' + t + '</u>' : t;
+    })
+    .join('');
+}
+
+const sampleSource = {
+  start: 0,
+  count: samples.length,
+  title: '예시 문장',
+  category: '연습',
+  id: 'sample',
+  at: 0,
+};
+state.books ??= [{ ...sampleSource }];
+state.rows = { ...state.rows };
+const book = (i = state.index) =>
+  state.books.find((b) => i >= b.start && i < b.start + b.count) || state.books[0];
+const ordinal = (i) => i - book(i).start + 1;
+const numberText = (i) => ordinal(i).toLocaleString('ko-KR');
+const atEnd = (i) => ordinal(i) === book(i).count;
+
+function touchRow(i) {
+  return (state.rows[i] ??= newRow());
+}
+function gotoBook(b) {
+  go(b.start + (b.at || 0));
+  $('library').close();
+}
+function jumpTo() {
+  const input = $('number'),
+    n = Number(input.value);
+  if (Number.isInteger(n) && n > 0 && n <= book().count) go(book().start + n - 1);
+  else {
+    input.value = ordinal(state.index);
+    input.select();
+  }
+}
+function sourceHeader() {
+  const i = state.index,
+    b = book(),
+    n = Object.keys(state.rows).filter((k) => book(+k) === b && state.rows[k].shown).length,
+    total = groups().length;
+  $('heading').textContent = inDictionary ? '표현 사전' : '번역 연습';
+  $('sub').textContent =
+    b.id === 'sample' && matchMedia('(max-width:1090px)').matches ? '자료 선택' : b.title;
+  $('sub').title = b.category + ' / ' + b.title;
+  $('position').textContent = numberText(i) + ' / ' + b.count.toLocaleString('ko-KR') + ' 문장';
+  $('practice').hidden = !inDictionary;
+  $('dictionary').hidden = inDictionary;
+  $('tools').hidden = inDictionary;
+  $('arrows').hidden = inDictionary;
+  $('prev').disabled = i === b.start;
+  $('next').disabled = atEnd(i);
+  $('bookTitle').textContent = b.title;
+  $('bookTitle').title = b.title;
+  $('progress').textContent = n + ' / ' + b.count.toLocaleString('ko-KR');
+  $('count').textContent = total;
+  const progress = root.querySelector('progress');
+  progress.max = b.count;
+  progress.value = n;
+  $('jump').hidden = b.count <= 12;
+  $('number').max = b.count;
+  $('number').value = ordinal(i);
+  const start = Math.max(b.start, Math.min(i - 4, b.start + b.count - 11));
+  $('items').innerHTML = samples
+    .slice(start, Math.min(b.start + b.count, start + 11))
+    .map(([jp], k) => {
+      const j = start + k,
+        num = entriesFor(j).length;
+      return (
+        '<button aria-current="' +
+        (!inDictionary && i === j) +
+        '"><span class="num">' +
+        String(ordinal(j)).padStart(2, '0') +
+        '</span><span class="truncate" lang="ja">' +
+        esc(jp) +
+        '</span>' +
+        (num
+          ? '<span class="done" aria-label="표현 ' + num + '개">' + num + '</span>'
+          : state.rows[j]?.shown
+            ? '<span class="done">' + icon('check') + '</span>'
+            : '') +
+        '</button>'
+      );
+    })
+    .join('');
+  [...$('items').children].forEach((el, j) => (el.onclick = () => go(start + j)));
+}
+function cacheBook(id, items) {
+  return new Promise((resolve, reject) => {
+    const req = indexedDB.open('sien-translation-local-books', 1);
+    req.onupgradeneeded = () => req.result.createObjectStore('texts');
+    req.onerror = () => reject(req.error);
+    req.onsuccess = () => {
+      const db = req.result,
+        tx = db.transaction('texts', items ? 'readwrite' : 'readonly');
+      const store = tx.objectStore('texts'),
+        r = items ? store.put(items, id) : store.get(id);
+      tx.oncomplete = () => {
+        db.close();
+        resolve(r.result);
+      };
+      tx.onabort = () => {
+        db.close();
+        reject(tx.error);
+      };
+    };
+  });
+}
+async function boot() {
+  try {
+    for (const b of state.books.slice(1)) {
+      const stored = await cacheBook(b.id);
+      if (stored?.length !== b.count) throw Error('Missing material');
+      stored.forEach((item, i) => (samples[b.start + i] = item));
+    }
+  } catch {
+    storageWarning = '자료 저장소를 읽을 수 없습니다. 이전 자료를 보호하기 위해 현재 창의 저장을 중단합니다.';
+    state = initial();
+    state.books = [{ ...sampleSource }];
+  }
+  touchRow(state.index);
+  render();
+}
+let selection = [],
+  pendingBook = null,
+  ticket = 0;
+function openLibrary() {
+  ticket++;
+  pendingBook = null;
+  selection = [];
+  $('filesInFolder').hidden = $('importReview').hidden = true;
+  $('importError').textContent = '';
+  $('libraryList').replaceChildren();
+  for (const b of state.books) {
+    const btn = document.createElement('button');
+    btn.innerHTML =
+      '<span>' +
+      esc(b.title) +
+      '</span><small>' +
+      esc(b.category) +
+      ' · ' +
+      b.count.toLocaleString('ko-KR') +
+      '문장</small>' +
+      (book() === b ? icon('check') : '');
+    btn.onclick = () => gotoBook(b);
+    $('libraryList').append(btn);
+  }
+  $('library').showModal();
+}
+async function chooseFile(file) {
+  if (!file) return;
+  const stamp = ++ticket;
+  pendingBook = null;
+  $('importReview').hidden = true;
+  $('importError').textContent = '';
+  try {
+    const raw = await file.text();
+    if (ticket !== stamp) return;
+    const pairs = parseBook(raw);
+    if (!pairs.length)
+      throw Error(
+        '원문과 번역을 찾지 못했습니다. 예문 콜아웃이나 일본어와 한국어가 한 줄씩 짝을 이룬 자료를 선택해 주세요.',
+      );
+    const source = sourceFrom(file, raw);
+    $('category').value = source.category;
+    $('workTitle').value = source.title;
+    pendingBook = { pairs };
+    $('importReview').hidden = false;
+    $('importCount').textContent = pairs.length.toLocaleString('ko-KR') + '문장';
+    updateSource();
+  } catch (err) {
+    $('importError').textContent = err.message;
+  }
+}
+function updateSource() {
+  const cat = $('category').value.trim(),
+    title = $('workTitle').value.trim();
+  $('sourcePreview').textContent = [cat || '자료 종류', title || '작품명', '번역'].join('  ·  ');
+  $('useBook').disabled = !cat || !title || !pendingBook;
+}
+async function importBook() {
+  if (!pendingBook || $('useBook').disabled) return;
+  const category = $('category').value.trim(),
+    title = $('workTitle').value.trim(),
+    { pairs } = pendingBook;
+  const stamp = ++ticket;
+  $('useBook').disabled = true;
+  try {
+    const id = await digest(JSON.stringify([category, title, pairs]));
+    const existing = state.books.find((b) => b.id === id);
+    if (ticket !== stamp) return;
+    if (existing) {
+      gotoBook(existing);
+      return;
+    }
+    await cacheBook(id, pairs);
+    if (ticket !== stamp) return;
+    const b = { start: samples.length, count: pairs.length, id, category, title, at: 0 };
+    pairs.forEach((pair) => samples.push(pair));
+    state.books.push(b);
+    gotoBook(b);
+  } catch {
+    $('importError').textContent = '자료를 저장하지 못했습니다. 브라우저의 로컬 저장소를 확인해 주세요.';
+  } finally {
+    updateSource();
+  }
+}
+$('libraryClose').onclick = () => $('library').close();
+$('library').onclose = () => {
+  ticket++;
+  selection = [];
+  pendingBook = null;
+  $('docSelect').replaceChildren();
+};
+$('choose').onclick = openLibrary;
+$('openSentences').onclick = () => $('sentences').showModal();
+$('closeSentences').onclick = () => $('sentences').close();
+$('jump').onsubmit = (e) => {
+  e.preventDefault();
+  jumpTo();
+};
+$('selectOne').onclick = () => $('oneFile').click();
+$('selectFolder').onclick = () => $('folderFiles').click();
+$('oneFile').onchange = (e) => {
+  const file = e.target.files[0];
+  e.target.value = '';
+  if (file) {
+    $('filesInFolder').hidden = true;
+    chooseFile(file);
+  }
+};
+$('folderFiles').onchange = (e) => {
+  selection = [...e.target.files]
+    .filter((f) => /\.md$/i.test(f.name) && !f.webkitRelativePath.split('/').some((s) => s.startsWith('.')))
+    .sort((a, b) => a.webkitRelativePath.localeCompare(b.webkitRelativePath, 'ko'));
+  e.target.value = '';
+  ticket++;
+  pendingBook = null;
+  $('importReview').hidden = true;
+  $('importError').textContent = selection.length ? '' : '폴더에 마크다운 파일이 없습니다.';
+  $('docSelect').replaceChildren(new Option('자료를 선택해 주세요', ''));
+  selection.forEach((file, i) => $('docSelect').add(new Option(file.webkitRelativePath, String(i))));
+  $('filesInFolder').hidden = !selection.length;
+  if (selection.length === 1) {
+    $('docSelect').value = '0';
+    chooseFile(selection[0]);
+  }
+};
+$('docSelect').onchange = (e) => {
+  if (e.target.value === '') {
+    ticket++;
+    pendingBook = null;
+    $('importReview').hidden = true;
+  } else chooseFile(selection[+e.target.value]);
+};
+$('category').oninput = $('workTitle').oninput = updateSource;
+$('useBook').onclick = importBook;
+
+function renderExercise() {
+  const i = state.index,
+    a = row(),
+    stage = $('stage'),
+    s = samples[i];
+
+  const prev = i > book().start ? samples[i - 1][0] : '';
+  const next = atEnd(i) ? '' : samples[i + 1][0];
+  stage.innerHTML =
+    '<article class="source"><div class="row"><h2 class="label blue">일본어 원문</h2><button class="ghost" aria-expanded="false" id="context">앞뒤 문맥 ' +
+    icon('more') +
+    '</button></div><p class="context" lang="ja" hidden>' +
+    esc(prev) +
+    '</p><p id="text0" lang="ja" class="jp">' +
+    esc(s[0]) +
+    '</p><p class="context" lang="ja" hidden>' +
+    esc(next) +
+    '</p></article>';
+  $('context').hidden = !prev && !next;
+  $('context').onclick = () => {
+    const open = $('context').getAttribute('aria-expanded') !== 'true';
+    $('context').setAttribute('aria-expanded', String(open));
+    $('context').innerHTML = (open ? '문맥 접기 ' : '앞뒤 문맥 ') + icon(open ? 'less' : 'more');
+    root.querySelectorAll('.context').forEach((p) => (p.hidden = !open));
+  };
+  if (!a.shown) {
+    stage.insertAdjacentHTML(
+      'beforeend',
+      '<section><div class="row"><label class="label" for="draft">' +
+        icon('pen') +
+        '내 번역</label><small id="len"></small></div><textarea id="draft" placeholder="한국어로 직접 옮겨 보세요." rows="4"></textarea><p id="draftHelp"><kbd>Tab</kbd> 버튼으로 이동　<kbd>Enter</kbd> 출판본 보기</p><div class="row foot"><button id="show" class="primary">' +
+        icon('eye') +
+        '출판본 보기</button></div></section>',
+    );
+    const t = $('draft');
+    t.value = a.draft;
+    const sync = () => {
+      a.draft = t.value;
+      $('len').textContent = Array.from(t.value).length + '자';
+      $('show').setAttribute('aria-disabled', String(!a.draft.trim()));
+      save();
+    };
+    t.oninput = sync;
+    sync();
+    $('show').onclick = () => {
+      if (!t.value.trim()) {
+        t.focus();
+        return;
+      }
+      const open = $('context').getAttribute('aria-expanded') === 'true';
+      a.shown = true;
+      render();
+      $('jp').focus({ preventScroll: true });
+      if (open) $('context').click();
+      host.scrollTo(0, 0);
+    };
+    $('show').onkeydown = (e) => {
+      if (e.key === 'Tab' && e.shiftKey && !e.altKey && !e.metaKey && !e.ctrlKey) {
+        e.preventDefault();
+        t.focus();
+      }
+    };
+    t.onkeydown = (e) => {
+      if (e.key === 'Tab' && !e.shiftKey && !e.altKey && !e.metaKey && !e.ctrlKey) {
+        e.preventDefault();
+        $('show').focus();
+        return;
+      }
+      if (!e.isComposing && e.ctrlKey && e.key === 'Enter') {
+        e.preventDefault();
+        $('show').click();
+      }
+    };
+
+    return;
+  }
+  $('text0').classList.add('pick');
+  stage.insertAdjacentHTML(
+    'beforeend',
+    '<section class="pair"><div><div class="label purple">내 번역</div><p id="text1" class="pick answer mine"></p></div><div><div class="label green">출판본 번역</div><p id="text2" class="pick answer pub"></p></div></section>' +
+      '<section id="composer"></section><div id="current" class="notesHere"></div><div class="moreline"><button id="toDict" class="outline">표현 사전 보기</button>' +
+      (!atEnd(i) ? '<button id="continue">다음 문장 ' + icon('right') + '</button>' : '') +
+      '</div>',
+  );
+  $('toDict').onclick = () => go(i, true);
+  if (!entriesFor(i).length) {
+    const label = stage.querySelector('.pair .label');
+    label.style.justifyContent = 'space-between';
+    label.insertAdjacentHTML('beforeend', '<button id="fixDraft" class="ghost">초안 수정</button>');
+    $('fixDraft').onclick = async () => {
+      if (
+        (a.form.jp || a.form.memo || a.form.mine || a.form.pub || a.form.learn) &&
+        !(await ask('입력 중인 표현을 비우고 초안을 수정할까요?'))
+      )
+        return;
+      a.form = blank();
+      a.shown = false;
+      render();
+      $('draft').focus();
+    };
+  }
+  if ($('continue')) $('continue').onclick = () => go(i + 1);
+  composer();
+  savedList();
+}
+function paint(skip = -1) {
+  const entries = entriesFor(state.index);
+  values(state.index).forEach((t, j) => {
+    if (j !== skip) $('text' + j).innerHTML = highlight(t, j, row().form, entries);
+  });
+}
+let pendingSelection;
+function readSelection(touch = false) {
+  if (!host.closest('.scr.on') || inDictionary || !row()?.shown || !$('composer') || $('exporter').open)
+    return;
+  const sel = root.getSelection?.() || window.getSelection();
+  if (!sel || sel.isCollapsed || !sel.rangeCount) return;
+  let r = sel.getRangeAt(0);
+  if (!root.contains(r.startContainer) && sel.getComposedRanges) {
+    const part = sel.getComposedRanges({ shadowRoots: [root] })[0];
+    if (!part) return;
+    r = document.createRange();
+    r.setStart(part.startContainer, part.startOffset);
+    r.setEnd(part.endContainer, part.endOffset);
+  }
+  const j = names.findIndex((_, k) => {
+    const p = $('text' + k);
+    return p.contains(r.startContainer) && p.contains(r.endContainer);
+  });
+  if (j < 0) return;
+  const raw = r.toString(),
+    s = raw.trim();
+  if (!s || s.length > 250) return;
+  const pre = r.cloneRange();
+  pre.selectNodeContents($('text' + j));
+  pre.setEnd(r.startContainer, r.startOffset);
+  const off = pre.toString().length + raw.indexOf(s);
+  if (values(state.index)[j].slice(off, off + s.length) !== s) return;
+  if (touch && row().form[names[j]] === s && row().form.offsets[j] === off) return;
+  $(names[j]).value = s;
+  updateField(j, s, off, touch ? j : -1);
+  if (!touch) sel.removeAllRanges();
+}
+root.addEventListener('pointerup', (e) => {
+  if (!e.target.closest('.pick')) return;
+  clearTimeout(pendingSelection);
+  pendingSelection = setTimeout(() => readSelection(e.pointerType === 'touch'), 0);
+});
+document.addEventListener('selectionchange', () => {
+  if (!matchMedia('(any-pointer: coarse)').matches) return;
+  clearTimeout(pendingSelection);
+  pendingSelection = setTimeout(() => readSelection(true), 160);
+});
+root.addEventListener('keyup', (e) => {
+  if (e.key === 'Shift') readSelection();
+});
+function hints(term) {
+  const word = normalize(term);
+  const saved = state.entries.find((e) => normalize(e.word) === word);
+  return {
+    reading:
+      saved?.reading ??
+      (/^[ぁ-ゖァ-ヺー]+$/u.test(word)
+        ? word.replace(/[ァ-ヶ]/gu, (c) => String.fromCharCode(c.charCodeAt(0) - 96))
+        : ''),
+    part: saved?.part ?? '',
+    level: saved?.level ?? 0,
+  };
+}
+function resolveMeta(f) {
+  return {
+    ...hints(f.word || f.jp),
+    ...Object.fromEntries(
+      ['reading', 'part', 'level'].filter((k) => f[k] !== undefined).map((k) => [k, f[k]]),
+    ),
+  };
+}
+function pickTranslation(key, val, offset = -1, skip = -1) {
+  const f = row().form;
+  f[key] = val;
+  f.offsets[names.indexOf(key)] = offset;
+  if (val.trim()) {
+    f.keep = key;
+    f.learn = val.trim();
+  } else if (f.keep === key) {
+    f.keep = key === 'pub' ? 'mine' : 'pub';
+    f.learn = f[f.keep];
+  }
+  $(key).value = val;
+  $('learn').value = f.learn;
+  refresh(skip);
+}
+function setMeta() {
+  const meta = resolveMeta(row().form);
+  for (const k of ['reading', 'part', 'level']) $(k).value = meta[k];
+}
+function updateField(j, value, offset = -1, skip = -1) {
+  const f = row().form;
+  if (j !== 0) {
+    pickTranslation(names[j], value, offset, skip);
+    return;
+  }
+  const previous = f.jp;
+  if (!f.word || f.word === previous) f.word = value;
+  f.jp = value;
+  f.offsets[0] = offset;
+  if (previous !== value) {
+    delete f.part;
+    delete f.level;
+    delete f.reading;
+  }
+  $('word').value = f.word;
+  setMeta();
+  refresh(skip);
+}
+function composer() {
+  const f = row().form;
+  $('composer').innerHTML =
+    '<form id="entry" autocomplete="off">' +
+    '<div class="row simpleTitle"><h2>' +
+    (f.edit ? '표현 수정' : '표현 추가') +
+    '</h2><button type="button" id="reset" class="ghost">' +
+    (f.edit ? '취소' : '초기화') +
+    '</button></div>' +
+    '<div class="capture"><label>일본어<input id="jp" lang="ja" placeholder="원문에서 선택" maxlength="250" list="titles"></label>' +
+    '<span class="flow" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M3 12h17m-7-7 7 7-7 7"/></svg></span>' +
+    '<label>뜻<input id="learn" placeholder="번역에서 선택" maxlength="250"></label>' +
+    '<button type="submit" class="primary" id="register">저장</button></div>' +
+    '<datalist id="titles">' +
+    groups()
+      .map((g) => '<option value="' + esc(g[0].word) + '">')
+      .join('') +
+    '</datalist>' +
+    '<div class="selectionBar"><div id="choices"><button type="button" id="own"></button><button type="button" id="theirs"></button></div><span id="preview" aria-live="polite"></span>' +
+    '<button class="ghost" type="button" id="more" aria-controls="detail" aria-expanded="false">메모 및 속성 ' +
+    icon('more') +
+    '</button></div>' +
+    '<div id="detail" hidden><div class="metaGrid"><label>노트 이름<input id="word" maxlength="100" list="titles" placeholder="일본어 표현"></label>' +
+    '<label>발음<input id="reading" placeholder="히라가나"></label><label>tags<input id="part" placeholder="품사"></label>' +
+    '<label>JLPT급수<select id="level">' +
+    [0, 1, 2, 3, 4, 5]
+      .map((n) => '<option value="' + n + '">' + (n ? 'N' + n : '미지정') + '</option>')
+      .join('') +
+    '</select></label></div>' +
+    '<p class="sourceLine">출처　<span>' +
+    esc(sourceList([book()]).join(' · ')) +
+    '</span></p>' +
+    '<div class="metaGrid appFields"><label>내 번역에서 선택<input id="mine" maxlength="250"></label><label>출판본에서 선택<input id="pub" maxlength="250"></label>' +
+    '<label>기록 유형<select id="kind">' +
+    kinds.map((k, i) => '<option value="' + i + '">' + k + '</option>').join('') +
+    '</select></label></div>' +
+    '<label class="memoField">메모 <small>· 초안과 메모는 이 브라우저에만 저장됩니다.</small><textarea id="memo" rows="2" placeholder="기억할 이유를 적어 주세요."></textarea></label></div></form>';
+  for (const key of [...names, 'word', 'learn', 'memo', 'kind']) $(key).value = f[key];
+  setMeta();
+  names.forEach((key, j) => ($(key).oninput = () => updateField(j, $(key).value)));
+  $('learn').oninput = () => {
+    f.learn = $('learn').value;
+    const t = f.learn.trim(),
+      texts = values(state.index);
+    if (t && t === f.mine) f.keep = 'mine';
+    else if (t && t === f.pub) f.keep = 'pub';
+    else if (t && texts[2].includes(t)) f.keep = 'pub';
+    else if (t && texts[1].includes(t)) f.keep = 'mine';
+    refresh();
+  };
+  $('word').oninput = () => {
+    f.word = $('word').value;
+    setMeta();
+    refresh();
+  };
+  for (const key of ['reading', 'part', 'level', 'memo', 'kind'])
+    $(key).oninput = () => {
+      f[key] = ['level', 'kind'].includes(key) ? Number($(key).value) : $(key).value;
+      refresh();
+    };
+  $('more').onclick = () => {
+    $('detail').hidden = !$('detail').hidden;
+    $('more').setAttribute('aria-expanded', String(!$('detail').hidden));
+    $('more').innerHTML = '메모 및 속성 ' + icon($('detail').hidden ? 'more' : 'less');
+  };
+  for (const [id, k] of [
+    ['own', 'mine'],
+    ['theirs', 'pub'],
+  ])
+    $(id).onclick = () => pickTranslation(k, f[k], f.offsets[names.indexOf(k)]);
+  $('reset').onclick = () => {
+    row().form = blank();
+    composer();
+  };
+  $('entry').onsubmit = (e) => {
+    e.preventDefault();
+    register();
+  };
+  refresh();
+}
+function candidate() {
+  const f = row().form;
+  const e = {
+    ...f,
+    i: state.index,
+    word: (f.word.trim() || f.jp.trim()).normalize('NFC'),
+    memo: f.memo.trim(),
+    learn: f.learn.trim(),
+  };
+  for (const key of names) e[key] = e[key].trim();
+  const same = state.entries.filter((g) => g.id !== e.edit && normalize(e.word) === normalize(g.word));
+  if (same.length) e.word = same[0].word;
+  const duplicate = same.find((g) => g.i === e.i && g.jp === e.jp && g.learn === e.learn);
+  let error = '',
+    info = '';
+  if (!e.jp) info = '원문과 번역에서 표현을 드래그하거나 직접 입력하세요.';
+  else if (!validName(e.word)) error = '메모 및 속성에서 노트 이름을 바꿔 주세요.';
+  else if (!e.learn) info = '저장할 뜻을 선택하거나 입력하세요.';
+  else if (duplicate) error = '이미 저장한 표현입니다. 아래 목록에서 수정할 수 있습니다.';
+  return { e, same, error, info };
+}
+function refresh(skip = -1) {
+  const { e, same, error, info } = candidate();
+  const both = e.mine && e.pub && e.mine !== e.pub;
+  $('choices').hidden = !both;
+  for (const [id, k] of [
+    ['own', 'mine'],
+    ['theirs', 'pub'],
+  ]) {
+    $(id).setAttribute('aria-pressed', String(e.keep === k && e.learn === e[k]));
+    $(id).innerHTML =
+      '<small>' +
+      (k === 'mine' ? '내 번역' : '출판본') +
+      '</small> ' +
+      esc(e[k]) +
+      (e.keep === k && e.learn === e[k] ? icon('check') : '');
+  }
+  $('preview').className = error ? 'error' : '';
+  $('preview').textContent =
+    error || info || (!both && same.length && !e.edit ? '같은 노트에 예문을 추가합니다.' : '');
+  $('preview').hidden = !$('preview').textContent;
+  $('register').disabled = !!(error || info);
+  $('register').textContent = e.edit ? '수정 저장' : same.length ? '추가' : '저장';
+  $('reset').hidden = !(e.jp || e.learn || e.mine || e.pub || e.memo || e.edit);
+  paint(skip);
+  save();
+}
+
+function register() {
+  const { e, same, error, info } = candidate();
+  if (error || info) return;
+  const id = e.edit,
+    old = state.entries.find((x) => x.id === id);
+  if (id && !old) return;
+  const data = { ...e, id: id || crypto.randomUUID(), created: old?.created || new Date().toISOString() };
+  delete data.edit;
+  const meta = resolveMeta(data);
+  Object.assign(data, meta);
+  if (!data.pub && samples[data.i][1].includes(data.learn)) data.pub = data.learn;
+  if (!data.mine && state.rows[data.i].draft.includes(data.learn)) data.mine = data.learn;
+  for (const other of same) Object.assign(other, meta);
+  if (old) state.entries.splice(state.entries.indexOf(old), 1, data);
+  else state.entries.push(data);
+  row().form = blank();
+  save();
+  sourceHeader();
+  composer();
+  savedList();
+  $('fixDraft')?.remove();
+  if ($('text0').getBoundingClientRect().top < 0)
+    root.querySelector('.source').scrollIntoView({ block: 'start' });
+  toast(e.word + '.md · ' + (old ? '수정했어요' : same.length ? '기록을 추가했어요' : '사전에 등록했어요'));
+  if (dir && !storageWarning) queueWrite();
+}
+function savedList() {
+  const list = entriesFor(state.index);
+  $('current').innerHTML = list.length
+    ? '<div class="row"><h2 class="label">이 문장에서 등록한 표현 ' +
+      list.length +
+      '개</h2><small>눌러서 수정</small></div>' +
+      list
+        .map(
+          (e) =>
+            '<button class="noteLine" data-record="' +
+            esc(e.id) +
+            '"><span class="blue" lang="ja">' +
+            esc(e.word) +
+            '</span><span>' +
+            esc(e.learn) +
+            '</span><small>' +
+            kinds[e.kind] +
+            '</small>' +
+            icon('pen') +
+            '</button>',
+        )
+        .join('')
+    : '';
+  root.querySelectorAll('[data-record]').forEach((b) => (b.onclick = () => editEntry(b.dataset.record)));
+}
+
+async function editEntry(id) {
+  const e = state.entries.find((x) => x.id === id);
+  if (!e) return;
+  const r = state.rows[e.i],
+    pending = r.form;
+  if (
+    (pending.jp || pending.memo || pending.mine || pending.pub || pending.word || pending.learn) &&
+    pending.edit !== id &&
+    !(await ask('입력 중인 표현을 비우고 이 기록을 수정할까요?'))
+  )
+    return;
+  r.form = { ...blank(), ...e, offsets: [...e.offsets], edit: id };
+  if (inDictionary || state.index !== e.i) go(e.i);
+  else composer();
+  $('composer').scrollIntoView({ block: 'nearest' });
+}
+async function removeEntry(id) {
+  const idx = state.entries.findIndex((x) => x.id === id);
+  if (idx < 0) return;
+  const e = state.entries[idx];
+  if (!(await ask('사전에서 ‘' + e.word + '’의 이 기록을 삭제할까요? 이미 저장한 파일은 남아 있어요.')))
+    return;
+  state.entries.splice(idx, 1);
+  if (state.rows[e.i].form.edit === id) state.rows[e.i].form = blank();
+  sourceHeader();
+  save();
+  listResults();
+  toast('사전에서 기록을 삭제했어요.');
+}
+function renderDictionary() {
+  $('stage').innerHTML =
+    '<div class="toolbar"><input id="query" type="search" placeholder="일본어, 한국어, 메모 검색" aria-label="표현 검색"><select id="filter" aria-label="기록 유형 필터"><option value="">모든 유형</option>' +
+    kinds.map((x, j) => '<option value="' + j + '">' + x + '</option>').join('') +
+    '</select></div><div id="results"></div><div class="moreline"><button id="back">번역 연습으로</button></div>';
+  $('query').oninput = listResults;
+  $('filter').onchange = listResults;
+  $('back').onclick = () => go(state.index);
+  listResults();
+}
+function listResults() {
+  const q = normalize($('query').value),
+    kind = $('filter').value;
+  const list = groups()
+    .map((g) =>
+      g.filter(
+        (e) =>
+          (!kind || e.kind === +kind) &&
+          normalize(
+            [
+              e.word,
+              e.jp,
+              e.mine,
+              e.pub,
+              e.learn,
+              e.memo,
+              kinds[e.kind],
+              book(e.i).title,
+              book(e.i).category,
+            ].join(' '),
+          ).includes(q),
+      ),
+    )
+    .filter((g) => g.length);
+  $('results').innerHTML = list.length
+    ? list
+        .map(
+          (g) =>
+            '<details class="lex" ' +
+            (list.length === 1 ? 'open' : '') +
+            '><summary><b lang="ja">' +
+            esc(g[0].word) +
+            '</b><strong class="blue">' +
+            esc(unique(g.map((e) => e.learn)).join(' · ')) +
+            '</strong><small>' +
+            unique(g.map((e) => e.i)).length +
+            '개 예문</small>' +
+            icon('more') +
+            '</summary>' +
+            g.map(useCase).join('') +
+            '</details>',
+        )
+        .join('')
+    : '<section class="empty"><h2>' +
+      (state.entries.length ? '일치하는 표현이 없어요.' : '아직 등록한 표현이 없어요.') +
+      '</h2><p>' +
+      (state.entries.length
+        ? '검색어나 기록 유형을 바꿔 보세요.'
+        : '번역을 비교하고 마음에 남은 표현을 등록해 보세요.') +
+      '</p></section>';
+  root.querySelectorAll('[data-edit]').forEach((b) => (b.onclick = () => editEntry(b.dataset.edit)));
+  root.querySelectorAll('[data-remove]').forEach((b) => (b.onclick = () => removeEntry(b.dataset.remove)));
+}
+function useCase(e) {
+  const text = values(e.i);
+  return (
+    '<div class="use"><div class="row"><div class="align"><b>' +
+    kinds[e.kind] +
+    '</b><small>' +
+    esc(book(e.i).category) +
+    ' · ' +
+    esc(book(e.i).title) +
+    ' · ' +
+    ordinal(e.i) +
+    '번째 문장</small></div><div class="align"><button class="ghost" data-edit="' +
+    esc(e.id) +
+    '">수정</button><button class="ghost delete" data-remove="' +
+    esc(e.id) +
+    '">삭제</button></div></div>' +
+    '<div class="compareText"><div><b class="purple">내 표현</b>' +
+    esc(e.mine || '—') +
+    '</div><div><b class="green">출판본</b>' +
+    esc(e.pub || '—') +
+    '</div><div><b class="blue">기억할 표현</b>' +
+    esc(e.learn) +
+    ' <small>· ' +
+    (e.keep === 'mine' ? '내 표현' : '출판본') +
+    '에서</small></div></div>' +
+    (e.memo ? '<p class="memo">' + esc(e.memo) + '</p>' : '') +
+    '<div class="example"><p lang="ja" class="jp">' +
+    highlight(text[0], 0, e) +
+    '</p><div class="mine"><small>내 번역</small><p>' +
+    highlight(text[1], 1, e) +
+    '</p></div><div class="pub"><small>출판본</small><p>' +
+    highlight(text[2], 2, e) +
+    '</p></div></div></div>'
+  );
+}
+
+function notes() {
+  return buildNotes({ entries: state.entries, groups: groups(), book, samples, bounds, resolveMeta });
+}
+function makeZip(files) {
+  const entries = [],
+    directory = [];
+  const now = new Date(),
+    tm = (now.getHours() << 11) | (now.getMinutes() << 5) | (now.getSeconds() >> 1),
+    dt = ((now.getFullYear() - 1980) << 9) | ((now.getMonth() + 1) << 5) | now.getDate();
+  const u16 = (n) => [n & 255, (n >>> 8) & 255],
+    u32 = (n) => [...u16(n), ...u16(n >>> 16)];
+  let offset = 0,
+    size = 0;
+  for (const [file, text] of files) {
+    const n = utf8.encode(folder + '/' + file),
+      b = utf8.encode(text);
+    const fields = [
+      ...u16(20),
+      ...u16(2048),
+      0,
+      0,
+      ...u16(tm),
+      ...u16(dt),
+      ...u32(crc32(b)),
+      ...u32(b.length),
+      ...u32(b.length),
+      ...u16(n.length),
+      0,
+      0,
+    ];
+    const start = new Uint8Array([80, 75, 3, 4, ...fields, ...n]);
+    const detail = new Uint8Array([
+      80,
+      75,
+      1,
+      2,
+      20,
+      0,
+      ...fields,
+      ...new Array(10).fill(0),
+      ...u32(offset),
+      ...n,
+    ]);
+    entries.push(start, b);
+    directory.push(detail);
+    size += detail.length;
+    offset += start.length + b.length;
+  }
+  const last = new Uint8Array([
+    80,
+    75,
+    5,
+    6,
+    0,
+    0,
+    0,
+    0,
+    ...u16(files.size),
+    ...u16(files.size),
+    ...u32(size),
+    ...u32(offset),
+    0,
+    0,
+  ]);
+  return new Blob([...entries, ...directory, last], { type: 'application/zip' });
+}
+function downloadZip() {
+  const files = notes();
+  if (!files.size) return;
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(makeZip(files));
+  a.download = '번역표현.zip';
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1500);
+  toast('표현 노트를 ZIP으로 묶었습니다.');
+}
+function exportInfo() {
+  const count = groups().length;
+  $('summary').textContent = count
+    ? '표현 노트 ' + count + '개를 저장합니다.'
+    : '등록한 표현마다 단어 노트가 하나씩 저장됩니다.';
+  $('zip').disabled = !count;
+  $('downloads').replaceChildren();
+  const download = document.createElement('select');
+  download.setAttribute('aria-label', '표현 노트 선택');
+  for (const g of groups()) download.add(new Option(g[0].word + '.md'));
+  if (count) {
+    const button = document.createElement('button');
+    button.textContent = '노트 받기';
+    button.onclick = () => {
+      const name = download.value,
+        content = notes().get(name);
+      if (!content) return;
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(new Blob([content], { type: 'text/markdown;charset=utf-8' }));
+      a.download = name;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 1500);
+    };
+    $('downloads').append(download, button);
+  }
+  $('connect').hidden = !!dir;
+  $('connected').hidden = !dir;
+  $('where').textContent = dir ? '연결한 폴더 · ' + dir.name + ' / ' + folder : '';
+  $('sync').disabled = !count;
+  if (!('showDirectoryPicker' in window) || !window.isSecureContext || window.top !== window.self) {
+    $('connect').disabled = true;
+    $('result').textContent =
+      '폴더 연결은 PC용 Edge 또는 Chrome에서 사이트를 직접 열어 사용하세요. 이곳에서는 아래에서 파일로 받을 수 있습니다.';
+  }
+}
+function openExport() {
+  exportInfo();
+  $('exporter').showModal();
+}
+root.querySelectorAll('.files').forEach((b) => (b.onclick = openExport));
+$('close').onclick = () => $('exporter').close();
+$('zip').onclick = downloadZip;
+$('disconnect').onclick = () => {
+  dir = null;
+  fileWarning = '';
+  $('result').textContent = '폴더 연결을 해제했어요.';
+  warn();
+  exportInfo();
+};
+$('sync').onclick = () => queueWrite();
+$('connect').onclick = async () => {
+  try {
+    const picked = await window.showDirectoryPicker({ mode: 'readwrite', id: 'sien-translation' });
+    if (picked.name === folder) {
+      $('result').textContent = '번역 표현 폴더의 상위 폴더를 선택해 주세요.';
+      return;
+    }
+    dir = picked;
+    exportInfo();
+    warn();
+    $('result').textContent = '이 창을 닫을 때까지 연결됩니다.';
+    if (state.entries.length) queueWrite();
+  } catch (error) {
+    $('result').textContent =
+      error.name === 'AbortError'
+        ? '폴더 선택을 취소했어요.'
+        : '이 폴더에 연결하지 못했어요. 다른 폴더를 선택하거나 ZIP으로 받아 주세요.';
+  }
+};
+const idFor = (root, name) => dataKey + '.file.' + root.name + '/' + name;
+async function digest(text) {
+  const bytes = await crypto.subtle.digest('SHA-256', utf8.encode(text));
+  return Array.from(new Uint8Array(bytes), (b) => b.toString(16).padStart(2, '0')).join('');
+}
+async function writeOne(root, sub, name, text) {
+  const stamp = idFor(root, name);
+  let handle,
+    prior = null;
+  try {
+    handle = await sub.getFileHandle(name);
+    prior = await (await handle.getFile()).text();
+  } catch (err) {
+    if (err.name !== 'NotFoundError') throw err;
+  }
+  if (prior === text) return 'same';
+  if (prior !== null) {
+    let known = null;
+    try {
+      known = localStorage.getItem(stamp);
+    } catch {}
+    if (known !== (await digest(prior))) return 'skip';
+  } else handle = await sub.getFileHandle(name, { create: true });
+  if (root !== dir) return 'stop';
+  const out = await handle.createWritable();
+  try {
+    const current = await (await handle.getFile()).text();
+    if (current !== (prior ?? '') || root !== dir) {
+      await out.abort();
+      return 'skip';
+    }
+    await out.write(text);
+    await out.close();
+  } catch (err) {
+    try {
+      await out.abort();
+    } catch {}
+    throw err;
+  }
+  try {
+    localStorage.setItem(stamp, await digest(text));
+  } catch {}
+  return 'saved';
+}
+let writes = Promise.resolve();
+function queueWrite() {
+  const root = dir;
+  writes = writes
+    .then(async () => {
+      if (!root || root !== dir) return;
+      if (storageWarning) {
+        $('result').textContent = storageWarning;
+        return;
+      }
+      $('result').textContent = '저장 중…';
+      const data = notes();
+      if (!data.size) return;
+      const sub = await root.getDirectoryHandle(folder, { create: true });
+      const skipped = [];
+      let updated = 0;
+      for (const [name, content] of data) {
+        try {
+          const h = await sub.getFileHandle(name);
+          const prior = await (await h.getFile()).text();
+          if (prior !== content && localStorage.getItem(idFor(root, name)) !== (await digest(prior)))
+            skipped.push(name);
+        } catch (err) {
+          if (err.name !== 'NotFoundError') throw err;
+        }
+      }
+      if (skipped.length) {
+        fileWarning =
+          '기존 노트를 보호하기 위해 저장을 중단했습니다. 내용을 확인해 주세요. ' + skipped.join(', ');
+        $('result').textContent = fileWarning;
+        warn();
+        return;
+      }
+      for (const [name, content] of data) {
+        if (root !== dir) return;
+        const result = await writeOne(root, sub, name, content);
+        if (result === 'skip') {
+          skipped.push(name);
+          break;
+        }
+        if (result === 'saved') updated++;
+      }
+      if (root !== dir) return;
+      fileWarning = skipped.length
+        ? '기존 파일을 보호하기 위해 일부 저장을 건너뛰었어요. ZIP과 비교해 주세요. ' + skipped.join(', ')
+        : '';
+      $('result').textContent = fileWarning || '파일 ' + data.size + '개 확인 · ' + updated + '개 저장';
+      warn();
+      if (!fileWarning) toast('번역 표현 폴더에 저장했어요.');
+    })
+    .catch(() => {
+      if (root !== dir) return;
+      fileWarning = '폴더 저장을 마치지 못했어요. 권한을 확인하거나 ZIP으로 받아 주세요.';
+      $('result').textContent = fileWarning;
+      warn();
+    });
+  return writes;
+}
+
+boot();
