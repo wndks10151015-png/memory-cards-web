@@ -1,4 +1,5 @@
 import { folder, writeExpression } from './sien-translation-vault.js?v=20261216-6';
+import { installSuggestions } from './sien-translation-suggestions.js?v=20261216-7';
 import { openProgress } from './sien-translation-progress.js?v=20261216-2';
 import { createLibrary, studyDevice } from './sien-translation-library.js?v=20261216-6';
 import { captureSentence, choices, chooseVersion, collectPages, materialize, mergeRecords } from './sien-translation-records.js?v=20261216-6';
@@ -15,7 +16,7 @@ import {
 // Loaded once by the existing study menu. Documents and drafts stay out of the card sync payload.
 const host = document.getElementById('translationRoot');
 const root = host.attachShadow({ mode: 'open' });
-root.innerHTML = `<link rel="stylesheet" href="./sien-translation.css?v=20261216-6">
+root.innerHTML = `<link rel="stylesheet" href="./sien-translation.css?v=20261216-7">
 <main>
  <header class="row">
   <div class="title"><button id="home" class="ghost" aria-label="홈으로"><i data-i="left"></i></button><h1 id="heading">번역 연습</h1></div>
@@ -577,6 +578,7 @@ $('category').oninput = $('workTitle').oninput = updateSource;
 $('useBook').onclick = importBook;
 
 function renderExercise() {
+  closeSuggestions();
   const i = state.index,
     a = row(),
     stage = $('stage'),
@@ -628,7 +630,8 @@ function renderExercise() {
       const open = $('context').getAttribute('aria-expanded') === 'true';
       a.shown = true;
       render();
-      $('jp').focus({ preventScroll: true });
+      if (!matchMedia('(any-pointer: coarse)').matches && !/Android/i.test(navigator.userAgent))
+        $('jp').focus({ preventScroll: true });
       if (open) $('context').click();
       host.scrollTo(0, 0);
     };
@@ -798,7 +801,19 @@ function updateField(j, value, offset = -1, skip = -1) {
   setMeta();
   refresh(skip);
 }
+const closeSuggestions = installSuggestions(root, () => groups().map(g => g[0].word));
+function termField(id, title, placeholder, max) {
+  return '<div class="termField"><label for="' + id + '">' + title + '</label><div class="termInput">' +
+    '<input autocomplete="off" id="' + id + '" lang="ja" maxlength="' + max + '" placeholder="' + placeholder + '">' +
+    (byWord.size ? '<button type="button" id="' + id + 'Toggle" data-suggest="' + id + '" aria-label="' +
+      title + ' 후보" aria-expanded="false" aria-controls="' + id + 'Options">' + icon('more') + '</button>' : '') +
+    '</div></div>';
+}
+function termOptions(id) {
+  return '<div class="termOptions" id="' + id + 'Options" role="group" aria-label="저장한 표현" hidden></div>';
+}
 function composer() {
+  closeSuggestions();
   const f = row().form;
   $('composer').innerHTML =
     '<form id="entry" autocomplete="off">' +
@@ -807,27 +822,21 @@ function composer() {
     '</h2><button type="button" id="reset" class="ghost">' +
     (f.edit ? '취소' : '초기화') +
     '</button></div>' +
-    '<div class="capture"><label>일본어<input id="jp" lang="ja" placeholder="원문에서 선택" maxlength="250" list="titles"></label>' +
+    '<div class="capture">' + termField('jp', '일본어', '원문 선택', 250) +
     '<span class="flow" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M3 12h17m-7-7 7 7-7 7"/></svg></span>' +
     '<label>뜻<input id="learn" placeholder="번역에서 선택" maxlength="250"></label>' +
-    '<button type="submit" class="primary" id="register">저장</button></div>' +
-    '<datalist id="titles">' +
-    groups()
-      .slice(-100)
-      .map((g) => '<option value="' + esc(g[0].word) + '">')
-      .join('') +
-    '</datalist>' +
+    '<button type="submit" class="primary" id="register">저장</button>' + termOptions('jp') + '</div>' +
     '<div class="selectionBar"><div id="choices"><button type="button" id="own"></button><button type="button" id="theirs"></button></div><span id="preview" aria-live="polite"></span>' +
     '<button class="ghost" type="button" id="more" aria-controls="detail" aria-expanded="false">메모 및 속성 ' +
     icon('more') +
     '</button></div>' +
-    '<div id="detail" hidden><div class="metaGrid"><label>노트 이름<input id="word" maxlength="100" list="titles" placeholder="일본어 표현"></label>' +
+    '<div id="detail" hidden><div class="metaGrid">' + termField('word','노트 이름','일본어 표현',100) +
     '<label>발음<input id="reading" placeholder="히라가나"></label><label>tags<input id="part" placeholder="품사"></label>' +
     '<label>JLPT급수<select id="level">' +
     [0, 1, 2, 3, 4, 5]
       .map((n) => '<option value="' + n + '">' + (n ? 'N' + n : '미지정') + '</option>')
       .join('') +
-    '</select></label></div>' +
+    '</select></label>' + termOptions('word') + '</div>' +
     '<p class="sourceLine">출처　<span>' +
     esc(sourceList([book()]).join(' · ')) +
     '</span></p>' +
@@ -863,6 +872,7 @@ function composer() {
       refresh();
     };
   function showDetails(open) {
+    closeSuggestions();
     $('detail').hidden = !open;
     $('more').setAttribute('aria-expanded', String(!$('detail').hidden));
     $('more').innerHTML = '메모 및 속성 ' + icon($('detail').hidden ? 'more' : 'less');
@@ -931,7 +941,7 @@ function refresh(skip = -1) {
   $('preview').hidden = !$('preview').textContent;
   $('register').disabled = !!(error || info);
   $('register').textContent = e.edit ? '수정 저장' : same.length ? '추가' : '저장';
-  $('reset').hidden = !(e.jp || e.learn || e.mine || e.pub || e.memo || e.edit);
+  $('reset').hidden = !(e.jp || e.word || e.learn || e.mine || e.pub || e.memo || e.edit);
   paint(skip);
   save();
 }
@@ -1055,6 +1065,7 @@ async function removeEntry(id) {
   toast('사전에서 기록을 삭제했어요.');
 }
 function renderDictionary() {
+  closeSuggestions();
   $('stage').innerHTML =
     '<div class="toolbar"><input id="query" type="search" placeholder="일본어, 한국어, 메모 검색" aria-label="표현 검색"><select id="filter" aria-label="기록 유형 필터"><option value="">모든 유형</option>' +
     kinds.map((x, j) => '<option value="' + j + '">' + x + '</option>').join('') +
