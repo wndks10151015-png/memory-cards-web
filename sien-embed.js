@@ -6,6 +6,9 @@
     if(data.translationNotes!==connectionRequest||!['app://obsidian.md','capacitor://localhost','http://localhost','https://localhost'].includes(event.origin))return;
     window.SienTranslationHost={
       dictionary:data.translationDictionary===true,
+      checkTitles(items){
+        parent.postMessage({type:'sien-check-translation-titles',session:connectionRequest,items},event.origin);
+      },
       save(expression){
         return new Promise((resolve,reject)=>{
           const requestId=crypto.randomUUID();
@@ -15,7 +18,8 @@
           },15000);
           saves.set(requestId,d=>{
             clearTimeout(timer);
-            if(d.ok&&d.path==='일본어/'+expression.target+'.md')resolve(d);
+            const name=expression.autoLemma&&typeof d.lemma==='string'&&/^[\p{Script=Han}ぁ-ゖァ-ヺ々ーゝゞヽヾヶ・]{1,40}$/u.test(d.lemma)?d.lemma:expression.target;
+            if(d.ok&&d.path==='일본어/'+name+'.md'&&(!d.lemma||name===d.lemma))resolve(d);
             else reject(Error(d.message||'일본어 노트를 저장하지 못했습니다.'));
           });
           parent.postMessage({type:'sien-save-translation',requestId,session:connectionRequest,expression},event.origin);
@@ -99,6 +103,9 @@
       return;
     }
     if(d?.type==='sien-study-connection'){await receiveConnection(d);return;}
+    if(d?.type==='sien-translation-titles'&&d.session===connectionRequest&&Array.isArray(d.items)){
+      window.dispatchEvent(new CustomEvent('sien-translation-titles',{detail:d.items}));return;
+    }
     if(d?.type==='sien-note-result'&&d.requestId===pending?.requestId&&d.status==='error'){
       resumeOwnPause();toast(d.message||'원본 노트를 열지 못했습니다.');return;
     }

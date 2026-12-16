@@ -2528,7 +2528,7 @@ setTimeout(function(){
     }
     console.warn('[로딩 타임아웃] 3초가 경과하여 로딩 화면을 해제하고 홈으로 이동합니다.');
     ld.style.display = 'none';
-    if(typeof go === 'function') try { go('scrHome'); } catch(e){ console.error('[go(scrHome) 실패]', e); }
+    if(typeof go === 'function' && !document.querySelector('.scr.on:not(#scrHome)')) try { go('scrHome'); } catch(e){ console.error('[go(scrHome) 실패]', e); }
     if(typeof renderHome === 'function') try { renderHome(); } catch(e){ console.error('[renderHome 실패]', e); }
   }
 }, 3000);
@@ -10272,7 +10272,7 @@ function go(id){
     renderList(true);
   }
   if(id==='scrTranslate'){
-    import('./sien-translation.js?v=20261216-4').catch(err=>{
+    import('./sien-translation.js?v=20261216-5').then(m=>m.practiceOpened()).catch(err=>{
       console.error(err);
       $('translationRoot').textContent='번역 연습을 열 수 없습니다. 새로고침 후 다시 시도해 주세요.';
     });
@@ -14174,6 +14174,7 @@ function simTrajectory(inp, newPerDay, seeds, cardList){
 }
 /* ═══ 궤적 그림 — 누적 면적 3층(숙련/학습 중/미학습) · 실측 실선 + 예측 옅게 ═══ */
 function trajChart(hist, pred, zero){
+  if(!hist.length) return ''; // A newly connected device may have no measured days yet.
   const W=680, H=170, PADB=16;
   const all=[...hist, ...pred];
   if(!all.length) return '';
@@ -15649,7 +15650,14 @@ window.addEventListener('DOMContentLoaded', async()=>{
     await SienApp.boot();
     normalizeSessions();
   } catch(e) { showBanner(e.message||'초기화 실패',false); }
-  finally { $('loading').style.display='none'; if(!curSess)go('scrHome'); renderHome(); window.sienBootComplete=true;window.dispatchEvent(new Event('sien-boot-complete')); }
+  finally {
+    $('loading').style.display='none';
+    // A user may have navigated while the initial card download was pending.
+    if(!curSess && !document.querySelector('.scr.on:not(#scrHome)')) go('scrHome');
+    else renderHome();
+    window.sienBootComplete=true;
+    window.dispatchEvent(new Event('sien-boot-complete'));
+  }
 });
 
 /* ═══════════════════════════════════════════════════════════════════════════════════════
@@ -18696,7 +18704,7 @@ function safeHideLoading(){
       ld.style.display = 'none';
       const elapsed = Date.now() - (window.__bootStart || 0);
       console.log('%c[앱 시작 완료] 성공적으로 초기화되었습니다 (' + elapsed + 'ms)', 'color:#34c759;font-weight:bold;');
-      if(typeof go === 'function') try { go('scrHome'); } catch(e){ console.error('[go(scrHome) 실패]', e); }
+      if(typeof go === 'function' && !document.querySelector('.scr.on:not(#scrHome)')) try { go('scrHome'); } catch(e){ console.error('[go(scrHome) 실패]', e); }
       if(typeof renderHome === 'function') try { renderHome(); } catch(e){ console.error('[renderHome 실패]', e); }
     }
   } catch(e){
@@ -18763,7 +18771,21 @@ setTimeout(safeHideLoading, 1500);
 <script src="sien-anki-ui.js?v=20261021-22"></script>
 <script src="sien-anki-options.js?v=20261021-22"></script>
 <script src="sien-sessions.js?v=20261021-22"></script>
-<script src="sien-app.js?v=20261115-23"></script>
-<script src="sien-embed.js?v=20261216-4"></script>
+<script>
+// Bring pre-existing materials across on the original device even if the
+// user has not visited the practice menu since the upgrade.
+window.addEventListener('sien-library-connected', async () => {
+  try {
+    if (!indexedDB.databases || document.getElementById('translationRoot')?.shadowRoot) return;
+    const existing = (await indexedDB.databases()).some(db => db.name === 'sien-translation-local-books');
+    if (existing && !document.getElementById('translationRoot')?.shadowRoot) {
+      const practice = await import('./sien-translation.js?v=20261216-5');
+      practice.syncExisting();
+    }
+  } catch { /* Opening the practice menu will retry. */ }
+});
+</script>
+<script src="sien-app.js?v=20261216-5"></script>
+<script src="sien-embed.js?v=20261216-5"></script>
 </body>
 </html>

@@ -772,6 +772,26 @@ dialog h3 {
 }
 #libraryList span {
   flex: 1;
+  overflow-wrap: anywhere;
+}
+#libraryList small {
+  word-break: keep-all;
+}
+@media (max-width: 650px) {
+  #libraryList button {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 3px 10px;
+  }
+  #libraryList small {
+    grid-column: 1;
+    grid-row: 2;
+    font-size: 13px;
+  }
+  #libraryList svg {
+    grid-column: 2;
+    grid-row: 1 / 3;
+  }
 }
 #libraryList svg,
 #sourcePreview {

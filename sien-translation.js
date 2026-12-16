@@ -1,5 +1,6 @@
 import { folder, writeExpression } from './sien-translation-vault.js?v=20261216-3';
 import { openProgress } from './sien-translation-progress.js?v=20261216-2';
+import { createLibrary } from './sien-translation-library.js?v=20261216-5';
 import {
   normalize,
   unique,
@@ -10,11 +11,12 @@ import {
   utf8,
   crc32,
   buildNotes,
-} from './sien-translation-notes.js?v=20261216-2';
+  exampleId,
+} from './sien-translation-notes.js?v=20261216-5';
 // Loaded once by the existing study menu. Documents and drafts stay out of the card sync payload.
 const host = document.getElementById('translationRoot');
 const root = host.attachShadow({ mode: 'open' });
-root.innerHTML = `<link rel="stylesheet" href="./sien-translation.css?v=20261216-2">
+root.innerHTML = `<link rel="stylesheet" href="./sien-translation.css?v=20261216-5">
 <main>
  <header class="row">
   <div class="title"><button id="home" class="ghost" aria-label="홈으로"><i data-i="left"></i></button><h1 id="heading">번역 연습</h1></div>
@@ -50,7 +52,8 @@ root.innerHTML = `<link rel="stylesheet" href="./sien-translation.css?v=20261216
  <div id="libraryList"></div>
  <div class="option">
   <h3>자료 불러오기</h3>
-  <p>옵시디언의 ‘자료’ 폴더나 원문과 번역이 담긴 .md 파일을 선택하세요. 자료는 이 브라우저에만 저장됩니다.</p>
+  <p>옵시디언의 ‘자료’ 폴더나 원문과 번역이 담긴 .md 파일을 선택하세요. 같은 GitHub 학습 계정의 기기에서 자료와 마지막 문장 위치를 공유합니다.</p>
+  <p id="syncInfo" role="status"></p>
   <div class="align"><button id="selectFolder"><i data-i="folder"></i>폴더 열기</button><button id="selectOne">파일 열기</button></div>
   <input type="file" webkitdirectory multiple hidden id="folderFiles"><input id="oneFile" type="file" hidden accept=".md">
   <div id="filesInFolder" hidden><select aria-label="폴더의 파일" id="docSelect"></select></div>
@@ -203,7 +206,8 @@ function warn() {
         : embedded
           ? '옵시디언 연결 대기'
           : '첫 저장 시 일본어 폴더 선택';
-  root.querySelector('.storage').textContent = status + '　·　' + destination;
+  root.querySelector('.storage').textContent = [status, destination, libraryStatus].filter(Boolean).join('　·　');
+  $('syncInfo').textContent = libraryStatus || 'GitHub 학습 계정에 연결하면 자료가 자동으로 동기화됩니다.';
 }
 // Browser confirm dialogs are suppressed in cross-origin Obsidian frames.
 function ask(message) {
@@ -221,11 +225,15 @@ function toast(s) {
   $('toast').hidden = false;
   timer = setTimeout(() => ($('toast').hidden = true), 2600);
 }
-function go(i, dict = false) {
+function go(i, dict = false, fromSync = false) {
   if (!samples[i]) return;
   if ($('sentences').open) $('sentences').close();
   touchRow(i);
   book(i).at = i - book(i).start;
+  if (!fromSync && (state.index !== i || $('library').open)) {
+    book(i).stamp = Date.now();
+    if (book(i).id !== 'sample') queueLibrary($('library').open ? 0 : 1600);
+  }
   state.index = i;
   inDictionary = dict;
   render();
@@ -425,11 +433,16 @@ let selection = [],
   pendingBook = null,
   ticket = 0;
 function openLibrary() {
+  queueLibrary(0, true);
   ticket++;
   pendingBook = null;
   selection = [];
   $('filesInFolder').hidden = $('importReview').hidden = true;
   $('importError').textContent = '';
+  renderLibraryList();
+  $('library').showModal();
+}
+function renderLibraryList() {
   $('libraryList').replaceChildren();
   for (const b of state.books) {
     const btn = document.createElement('button');
@@ -447,7 +460,6 @@ function openLibrary() {
     btn.onclick = () => gotoBook(b);
     $('libraryList').append(btn);
   }
-  $('library').showModal();
 }
 async function chooseFile(file) {
   if (!file) return;
@@ -497,6 +509,8 @@ async function importBook() {
     }
     await cacheBook(id, pairs);
     if (ticket !== stamp) return;
+    const concurrent = state.books.find((b) => b.id === id);
+    if (concurrent) return gotoBook(concurrent);
     const b = { start: samples.length, count: pairs.length, id, category, title, at: 0 };
     pairs.forEach((pair) => samples.push(pair));
     state.books.push(b);
@@ -763,7 +777,10 @@ function updateField(j, value, offset = -1, skip = -1) {
     return;
   }
   const previous = f.jp;
-  if (!f.word || f.word === previous) f.word = value;
+  if (!f.word || f.word === previous) {
+    f.word = value;
+    delete f.customTitle;
+  }
   f.jp = value;
   f.offsets[0] = offset;
   if (previous !== value) {
@@ -831,6 +848,7 @@ function composer() {
   };
   $('word').oninput = () => {
     f.word = $('word').value;
+    f.customTitle = !!f.word.trim();
     setMeta();
     refresh();
   };
@@ -915,11 +933,13 @@ async function register() {
     old = state.entries.find((x) => x.id === id);
   if (id && !old) return;
   const data = { ...e, id: id || crypto.randomUUID(), created: old?.created || new Date().toISOString() };
+  data.titleChecked = true;
   delete data.edit;
   Object.assign(data, resolveMeta(data));
   if (!data.pub && samples[data.i][1].includes(data.learn)) data.pub = data.learn;
   if (!data.mine && state.rows[data.i].draft.includes(data.learn)) data.mine = data.learn;
-  if (!(await writeEntry(data))) return;
+  const autoLemma = !id && !e.customTitle && e.jp === e.word && !same.length;
+  if (!(await writeEntry(data, { autoLemma, autoReading: !e.reading?.trim() }))) return;
   const meta = resolveMeta(data);
   const touched = [];
   for (const other of same) {
@@ -1453,7 +1473,7 @@ function applyDictionaryResult(entry, result) {
   }
   return [fields.reading, fields.part, fields.level && 'N' + fields.level].filter(Boolean).join(' · ');
 }
-async function writeEntry(entry) {
+async function writeEntry(entry, options = {}) {
   if (!entry || writing) return false;
   const main = root.querySelector('main');
   writing = true;
@@ -1462,11 +1482,15 @@ async function writeEntry(entry) {
   lastFile = '';
   warn();
   try {
-    const packet = expressionPacket(entry);
+    const packet = { ...expressionPacket(entry), ...options };
     const result = await (window.SienTranslationHost
       ? window.SienTranslationHost.save(packet)
       : writeFolder(packet));
     lastFile = result.path;
+    if (options.autoLemma && result.lemma && validName(result.lemma)) {
+      entry.word = result.lemma;
+      if (options.autoReading) entry.reading = hints(entry.word).reading;
+    }
     const added = applyDictionaryResult(entry, result);
     let missing = '';
     if (entry.readings?.length)
@@ -1496,4 +1520,128 @@ window.addEventListener('sien-translation-connected', () => {
   showAutoHints();
 });
 
-boot();
+let libraryStatus = '', libraryTimer, libraryBusy = false, libraryPending = false;
+let libraryFresh = false, nextWrite = 0, initialLoad = true, opened = false, lastLibraryRead = 0;
+const libraryAccount = () => window.SienApp?.translationAccount?.();
+const library = createLibrary({
+  account: libraryAccount,
+  request: (...args) => window.SienNetwork.request(...args),
+  headers: (token) => window.gistHeaders(token),
+  storage: localStorage,
+  cooldown: (...args) => window.SienNetwork.cooldown(...args),
+});
+async function acceptBook(descriptor, rows) {
+  if (storageWarning || state.books.some(b => b.id === descriptor.id)) return;
+  await cacheBook(descriptor.id, rows);
+  if (state.books.some(b => b.id === descriptor.id)) return;
+  state.books.push({ ...descriptor, start: samples.length, count: rows.length, at: 0 });
+  for (const pair of rows) samples.push(pair);
+  save();
+  if ($('library').open) renderLibraryList();
+}
+function receivePosition(point) {
+  const target = state.books.find(b => b.id === point.id);
+  if (!target || point.at >= target.count || point.stamp <= (book().stamp || 0)) return;
+  if (!initialLoad || writing || inDictionary || root.querySelector('dialog[open]') ||
+      root.activeElement?.matches('input,textarea,select') || storageWarning) return;
+  target.stamp = point.stamp;
+  go(target.start + point.at, false, true);
+}
+function queueLibrary(delay = 0, fresh = false) {
+  if (!libraryAccount() || storageWarning) return;
+  libraryFresh ||= fresh;
+  clearTimeout(libraryTimer);
+  if (libraryBusy) { libraryPending = true; return; }
+  libraryTimer = setTimeout(syncLibrary, Math.max(delay, nextWrite - Date.now()));
+}
+async function syncLibrary() {
+  if (libraryBusy || !libraryAccount() || storageWarning) return;
+  libraryBusy = true;
+  libraryStatus = '자료 동기화 중…';
+  warn();
+  const fresh = libraryFresh;
+  libraryFresh = false;
+  let retry = 0;
+  try {
+    await navigator.locks.request('sien-translation-library-v1', async () => {
+      if (storageWarning || !libraryAccount()) return;
+      const b = book();
+      const uploaded = await library.sync({
+        books: state.books.slice(1).map(({ id, category, title, count, start }) => ({ id, category, title, count, start })),
+        position: b.id === 'sample' ? null : { id: b.id, at: b.at || 0, stamp: b.stamp || 1 },
+        pairs: item => samples.slice(item.start, item.start + item.count),
+        accept: acceptBook, receive: receivePosition, fresh,
+      });
+      if (uploaded) nextWrite = Date.now() + 10000;
+    });
+    initialLoad = false;
+    lastLibraryRead = Date.now();
+    libraryStatus = libraryAccount() ? '자료 동기화 완료' : '';
+  } catch (error) {
+    libraryStatus = error.message?.includes('연결 계정이 달라') ? error.message : '자료 동기화 대기 · 이 기기에 보관 중';
+    retry = Math.max(60000, (error.retryAt || 0) - Date.now());
+  } finally {
+    libraryBusy = false;
+    warn();
+    if (libraryPending || retry) {
+      libraryPending = false;
+      queueLibrary(retry || 1200);
+    }
+  }
+}
+const ready = boot();
+let checkedTitles = false;
+async function checkLegacyTitles() {
+  await ready;
+  const host = window.SienTranslationHost;
+  if (checkedTitles || !host?.dictionary || !host.checkTitles || storageWarning) return;
+  checkedTitles = true;
+  const items = state.entries.filter(e => !e.titleChecked && e.word === e.jp && !e.customTitle)
+    .slice(-4096).map(e => ({ word: e.word, block: exampleId(e.i, book, samples) }));
+  if (items.length) host.checkTitles(items);
+}
+window.addEventListener('sien-translation-connected', checkLegacyTitles);
+window.addEventListener('sien-translation-titles', ({ detail }) => {
+  if (storageWarning || writing) return;
+  const touched = [];
+  for (const match of detail) {
+    if (!match?.lemma || !validName(match.lemma)) continue;
+    for (const e of byWord.get(normalize(match.word)) ?? []) {
+      if (e.titleChecked || e.word !== e.jp || e.customTitle || match.block !== exampleId(e.i, book, samples)) continue;
+      e.word = match.lemma;
+      e.reading = match.reading;
+      e.titleChecked = true;
+      touched.push(e.i);
+    }
+  }
+  if (!touched.length) return;
+  indexEntries();
+  save(touched);
+  sourceHeader();
+  if (!inDictionary && $('current')) savedList();
+});
+void checkLegacyTitles();
+export async function syncExisting() {
+  await ready;
+  if (!opened && state.books.length > 1) queueLibrary(0, true);
+}
+export async function practiceOpened() {
+  await ready;
+  if (opened || lastLibraryRead) initialLoad = true;
+  opened = true;
+  queueLibrary(0, true);
+}
+window.addEventListener('sien-library-connected', () => ready.then(() => queueLibrary(0, true)));
+window.addEventListener('online', () => ready.then(() => queueLibrary(0, true)));
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible' && host.closest('.scr')?.classList.contains('on')) {
+    initialLoad = true;
+    ready.then(() => queueLibrary(0, true));
+  }
+});
+window.addEventListener('focus', () => {
+  if (opened && Date.now() - lastLibraryRead > 30000 && host.closest('.scr')?.classList.contains('on')) {
+    initialLoad = true;
+    queueLibrary(0, true);
+  }
+});

@@ -98,6 +98,12 @@
     else if(manual)toast('변경 기록을 보관했습니다. 잠시 후 자동으로 동기화합니다.');
     return false;
   }
+  let verifiedStudyAccount;
+  function translationAccount(){
+    const cfg=getGistConfig();
+    if(cfg?.token && cfg.token===verifiedStudyAccount?.token && cfg.gistId===verifiedStudyAccount.gistId &&
+      cfg.username===verifiedStudyAccount.username)return cfg;
+  }
   async function api(cfg,method='GET',files){
     const opts={method,headers:gistHeaders(cfg.token),cache:'no-store'},pace=N.pacing(localStorage,cfg.gistId);
     if(method==='GET'&&metadataCache?.etag)opts.headers['If-None-Match']=metadataCache.etag;
@@ -110,6 +116,10 @@
     });
     if(g.public||g.truncated||g.owner?.login?.toLowerCase()!==cfg.username?.toLowerCase())throw new Error('Gist 소유자 또는 전체 파일 목록을 확인할 수 없습니다.');
     if(method==='GET')metadataCache={value:g,etag:etag||(notModified?metadataCache?.etag:'')};
+    if(!translationAccount() && g.public===false && g.id===cfg.gistId && g.files?.[WEB]){
+      verifiedStudyAccount={token:cfg.token,gistId:cfg.gistId,username:cfg.username};
+      window.dispatchEvent(new Event('sien-library-connected'));
+    }
     remoteWriteUntil=Date.now()+Math.max(0,Math.min(10000,(Date.parse(g.updated_at)||0)+10000-serverNow));
     return g;
   }
@@ -245,7 +255,7 @@
   const originalDelete=deleteCard;deleteCard=function(id){const r=originalDelete(id);try{capture();}catch(e){error(e);}return r;};
   const originalDecks=saveUserDecks;saveUserDecks=function(...args){const r=originalDecks(...args);queueMicrotask(()=>{try{capture();}catch(e){error(e);}});return r;};
   const originalSave=$('btnDoSaveCard')?.onclick;if(originalSave)$('btnDoSaveCard').onclick=function(...args){const r=originalSave.apply(this,args);try{capture();}catch(e){error(e);}return r;};
-  window.SienApp={capture,sync,async setHostConnection(value){
+  window.SienApp={capture,sync,translationAccount,async setHostConnection(value){
     // An old in-flight response must finish before it can save its old token.
     while(activeSync||exitSync)await (activeSync||exitSync);
     const cfg=getGistConfig();

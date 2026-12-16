@@ -211,4 +211,4 @@ function mdText(i, j, entriesFor, samples, bounds) {
   return out + safeMd(text.slice(last));
 }
 
-export { normalize, unique, validName, parseBook, sourceFrom, sourceList, utf8, crc32, buildNotes };
+export { normalize, unique, validName, parseBook, sourceFrom, sourceList, utf8, crc32, buildNotes, exampleId };
