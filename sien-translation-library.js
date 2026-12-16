@@ -1,6 +1,6 @@
 // Books are immutable, addressed by the existing hash of [category,title,pairs].
-// A device writes its own reading position. Drafts, answers and vault paths
-// never enter this module. The card Gist is only an account scope.
+// Each device writes its own position and encrypted practice pages.
+// The card Gist is only an account scope. Vault paths never leave the device.
 const utf8 = new TextEncoder();
 const idPattern = /^[a-f0-9]{64}$/;
 const gistPattern = /^[a-f0-9]{32}$/;
@@ -54,10 +54,22 @@ const wrap = data => ({ content: JSON.stringify(data) });
 const materialName = id => 'book-' + id + '.json';
 const bookmark = /^position-[a-f0-9-]{36}\.json$/;
 
+const recordName = p => 'practice-' + p.device + '-' + p.book + '-' + p.page + '.json';
+const recordFile = /^practice-[a-f0-9-]{36}-(sample|[a-f0-9]{64})-\d+\.json$/;
+export function studyDevice(storage) {
+  const name = 'sien-translation-device-v1';
+  let device = storage.getItem(name);
+  if (!device || !bookmark.test('position-' + device + '.json')) {
+    device = crypto.randomUUID();
+    storage.setItem(name, device);
+  }
+  return device;
+}
+
 export function createLibrary({ account, request, headers, storage, cooldown }) {
   let connection, verifiedToken, catalog;
   const cache = new Map();
-  async function sync({ books, position, pairs, accept, receive, fresh = false }) {
+  async function sync({ books, position, pairs, accept, receive, study, fresh = false }) {
     const cfg = account();
     check(cfg?.token && gistPattern.test(cfg.gistId) && cfg.username);
     const owner = cfg.username.toLowerCase();
@@ -133,20 +145,16 @@ export function createLibrary({ account, request, headers, storage, cooldown }) 
     if (connection !== scope || verifiedToken !== cfg.token) {
       const user = await api('/user');
       check(user.login?.toLowerCase() === owner);
-      if (books.length) storage.setItem(binding, scope);
+      if (books.length || study?.hasData) storage.setItem(binding, scope);
       connection = scope;
       verifiedToken = cfg.token;
       cache.clear();
       catalog = null;
     }
     if (!catalog || fresh || !catalog.libraries.length) catalog = await discover();
-    if (!catalog.libraries.length && !books.length) return;
+    if (!catalog.libraries.length && !books.length && !study?.hasData) return;
     storage.setItem(binding, scope);
-    let device = storage.getItem('sien-translation-device-v1');
-    if (!device || !bookmark.test('position-' + device + '.json')) {
-      device = crypto.randomUUID();
-      storage.setItem('sien-translation-device-v1', device);
-    }
+    const device = studyDevice(storage), documents = [];
     // Secret Gists are readable by URL. Keep random keys and ciphertext at
     // unrelated addresses. Discover both from the authenticated owner's list.
     if (!catalog.keys.length) {
@@ -177,9 +185,15 @@ export function createLibrary({ account, request, headers, storage, cooldown }) 
       const key = keys.get(header.tag);
       if (!destination) { destination = id; encryption = key; }
       for (const name of Object.keys(g.files)) {
+        if (study && recordFile.test(name)) {
+          const page = await open(key, name, await file(g, name));
+          check(name === recordName(page));
+          documents.push(page);
+          continue;
+        }
         if (bookmark.test(name)) {
           const point = await open(key, name, await file(g, name));
-          check(idPattern.test(point.id) && Number.isSafeInteger(point.at) && point.at >= 0 &&
+          check((point.id === 'sample' || idPattern.test(point.id)) && Number.isSafeInteger(point.at) && point.at >= 0 &&
             Number.isSafeInteger(point.stamp) && point.stamp >= 0);
           if (!latest || point.stamp > latest.stamp) latest = point;
           if (name === 'position-' + device + '.json') own = point;
@@ -200,7 +214,9 @@ export function createLibrary({ account, request, headers, storage, cooldown }) 
         remote.add(bookId);
       }
     }
-    if (latest && remote.has(latest.id)) {
+    connected();
+    const updates = study ? await study.merge(documents, device) : [];
+    if (latest && (latest.id === 'sample' || remote.has(latest.id))) {
       connected();
       receive(latest);
     }
@@ -217,7 +233,13 @@ export function createLibrary({ account, request, headers, storage, cooldown }) 
       const name = materialName(b.id);
       files[name] = wrap(await seal(encryption, name, content));
     }
-    if (position && local.has(position.id) && (!latest || position.stamp > latest.stamp) &&
+    for (const page of updates) {
+      check(page.device === device && recordFile.test(recordName(page)));
+      if (page.book !== 'sample' && !local.has(page.book) && !remote.has(page.book)) continue;
+      const name = recordName(page);
+      files[name] = wrap(await seal(encryption, name, page));
+    }
+    if (position && (position.id === 'sample' || local.has(position.id)) && (!latest || position.stamp > latest.stamp) &&
         (!own || position.stamp > own.stamp)) {
       const name = 'position-' + device + '.json';
       files[name] = wrap(await seal(encryption, name, {

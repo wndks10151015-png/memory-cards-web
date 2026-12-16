@@ -69,3 +69,44 @@ test('cannot select a path, overwrite changed prose or partially update on faile
   await assert.rejects(writeExpression(r, clean));
   assert.equal(clean.files.size, 1);
 });
+test('memo belongs to the selected note, is editable and idempotent, and preserves manually written text',async()=>{
+  const {writeExpression}=await lib,db=storage(),r=row();
+  const owner='일본어/雨.md',destination='일본어/日.md';
+  r.items.push({word:'日',jp:'日',learn:'날',pub:'날'});
+  r.target='日';
+  r.annotation={id:crypto.randomUUID(),text:'유사문법 정리\r\n\r\n- 次第に: 점점, 서서히\n- 동사ます형+次第: ~하자마자 바로\n- ～次第で: ~하기에 따라서'};
+  await writeExpression(r,db);
+  const body=db.files.get(destination);
+  assert(!db.files.get(owner).includes('유사문법'));
+  assert.match(body,/!\[\[雨#\^[0-9a-f]+\]\][\s\S]*> \[!tip\] 유사문법 정리\n> - 次第に: 점점, 서서히\n> - 동사ます형\+次第: ~하자마자 바로\n> - ～次第で: ~하기에 따라서\n$/);
+  assert.equal((await writeExpression(r,db)).changed,0);
+  r.annotation.text='수정한 내용';
+  await writeExpression(r,db);
+  assert(!db.files.get(destination).includes('次第'));
+  assert.match(db.files.get(destination),/> \[!tip\] 메모\n> - 수정한 내용/);
+  db.files.set(destination,db.files.get(destination).replace('수정한 내용','직접 쓴 기록'));
+  r.annotation.text='새 메모';
+  await writeExpression(r,db);
+  assert.match(db.files.get(destination),/직접 쓴 기록[\s\S]*새 메모/);
+  r.annotation.text='';
+  await writeExpression(r,db);
+  assert.match(db.files.get(destination),/직접 쓴 기록/);
+  assert(!db.files.get(destination).includes('새 메모'));
+});
+test('arbitrary memo lines cannot escape into a new block or template',async()=>{
+  const {writeExpression}=await lib,db=storage(),r=row();
+  r.annotation={id:crypto.randomUUID(),text:'안전한 기록\n<% test %>\n---\n![[다른 파일]]'};
+  await writeExpression(r,db);
+  const note=db.files.get('일본어/雨.md');
+  assert(!note.includes('<%') && !note.includes('![['));
+  assert.match(note,/\n> - ---\n/);
+});
+test('short comparison uses a separate tip only when chosen, without accumulating duplicates',async()=>{
+  const {writeExpression}=await lib,db=storage(),r=row();
+  r.annotation={id:crypto.randomUUID(),text:'한 줄 메모',mine:'거의',pub:'대략',kind:'표현 다듬기'};
+  await writeExpression(r,db);
+  const note=db.files.get('일본어/雨.md');
+  assert.match(note,/> \[!tip\] 번역 비교\n> - 기록 유형 · 표현 다듬기\n> - 내 표현 · 거의\n> - 출판본 표현 · 대략/);
+  assert.match(note,/> \[!tip\] 메모\n> - 한 줄 메모/);
+  assert.equal((await writeExpression(r,db)).changed,0);
+});

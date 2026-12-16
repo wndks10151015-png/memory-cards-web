@@ -132,7 +132,6 @@ header button {
   border-radius: 50%;
   padding: 0;
 }
-.files,
 #items button[aria-current='true'],
 .load {
   color: var(--link);
@@ -189,14 +188,12 @@ header button {
   border-radius: 7px;
   margin-left: 3px;
 }
-#jump,
-#downloads {
+#jump {
   display: flex;
   gap: 10px;
   margin-block: 14px;
 }
-#jump button,
-#downloads button {
+#jump button {
   white-space: nowrap;
 }
 #items {
@@ -345,19 +342,6 @@ textarea::placeholder {
 }
 .primary:hover:enabled {
   background: #1175dc;
-}
-#draftHelp {
-  font-size: 13px;
-  color: var(--muted);
-  margin-top: 14px;
-  float: left;
-  padding-block: 15px;
-}
-kbd {
-  font: inherit;
-  border: 1px solid var(--line);
-  padding: 2px 6px;
-  border-radius: 6px;
 }
 .answer {
   font-size: 19px;
@@ -569,19 +553,6 @@ dialog h2 {
 dialog h3 {
   font-size: 17px;
 }
-.option {
-  padding-top: 17px;
-  border-top: 1px solid var(--line);
-  margin-top: 20px;
-}
-.option > button,
-.option .row {
-  margin-top: 15px;
-}
-.option > button {
-  width: 100%;
-}
-#result,
 #where {
   font-size: 14px;
   color: var(--link);
@@ -604,7 +575,11 @@ dialog h3 {
   font-size: 15px;
   pointer-events: none;
 }
-#alert {
+#recordConflicts summary { cursor: pointer; font-weight: 600; }
+#recordConflicts p { white-space: pre-wrap; overflow-wrap: anywhere; margin: 10px 0; }
+#recordConflicts > div { border-top: 1px solid var(--line); margin-top: 12px; padding: 12px 0; }
+#recordConflicts button { font-size: 14px; padding: 7px 12px; }
+#recordConflicts, #alert {
   color: var(--gold);
   font-size: 14px;
   padding: 14px 16px;
@@ -615,10 +590,6 @@ dialog h3 {
 @media (max-width: 1090px) {
   .load {
     display: none;
-  }
-  #draftHelp {
-    float: none;
-    padding: 0;
   }
   .pair {
     grid-template-columns: 1fr;
@@ -745,9 +716,6 @@ dialog h3 {
   }
   .pair {
     padding: 16px 18px;
-  }
-  #draftHelp {
-    display: none;
   }
   dialog {
     padding: 17px;
@@ -992,10 +960,7 @@ dialog h3 {
 #entry .memoField {
   display: block;
 }
-#entry .memoField small {
-  font-size: 13px;
-  margin-left: 2px;
-}
+.memo { white-space: pre-wrap; overflow-wrap: anywhere; }
 #memo {
   margin-top: 7px;
 }

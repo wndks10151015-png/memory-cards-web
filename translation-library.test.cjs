@@ -46,8 +46,8 @@ function fixture() {
       items.set(id,pairs);
       return id;
     }
-    function sync(position=null) {
-      return library.sync({books:[...books], pairs:b=>items.get(b.id),position,
+    function sync(position=null,study) {
+      return library.sync({books:[...books], pairs:b=>items.get(b.id),position,study,
         accept: async (b,rows)=>{books.push(b);items.set(b.id,rows);},
         receive:p=>points.push(p),fresh:true});
     }
@@ -94,4 +94,17 @@ test('refuses account switching, missing keys, public storage and corrupt cipher
   const broken=JSON.parse(file.content);broken.data='AAAA';file.content=JSON.stringify(broken);
   const b=f.device();await assert.rejects(b.sync());assert.equal(b.books.length,0);
   assert.equal(f.gists.size,2);
+});
+test('only encrypted practice pages reach the library and other devices cannot overwrite them', async()=>{
+  const f=fixture(),a=f.device(),b=f.device();
+  const book=a.add('소설');
+  const secret='테스트 메모, 번역과 의미';
+  const study={hasData:true, merge:(pages,device)=>[{device,v:1,book,page:0,items:[[0,'draft',{draft:secret}]]}]};
+  await a.sync(null,study);
+  assert(!JSON.stringify([...f.gists.values()]).includes(secret));
+  let copy;
+  await b.sync(null,{merge:pages=>{copy=pages[0];return [];}});
+  assert.equal(copy.items[0][2].draft,secret);
+  await assert.rejects(b.sync(null,{merge:()=>[copy]}));
+  assert.equal(f.calls.filter(c=>c==='PATCH').length,0);
 });

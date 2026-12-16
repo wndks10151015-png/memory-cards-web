@@ -1,6 +1,6 @@
 // Shared by the study site and the installed plugin. Only structured expression
 // data crosses the frame boundary. Paths and Markdown are constructed locally.
-import { buildNotes, validName, normalize, unique, sourceList } from './sien-translation-notes.js';
+import { buildNotes, validName, normalize, unique, sourceList, crc32, utf8 } from './sien-translation-notes.js';
 export const folder = '일본어';
 function check(ok) {
   if (!ok) throw Error('표현이나 예문 형식을 확인해 주세요.');
@@ -46,6 +46,43 @@ function bounds(text, e, j) {
   if (start < 0 || text.slice(start, start + value.length) !== value) start = text.indexOf(value);
   return start < 0 ? null : [start, start + value.length];
 }
+// A stable id and a checksum identify only this entry's generated callout.
+// Never consume handwritten lines, even when the user edits a generated tip.
+function annotation(input, comparison = false) {
+  if (input == null) return null;
+  check(typeof input.id === 'string' && /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(input.id));
+  check(typeof input.text === 'string' && input.text.length <= 12000);
+  if (comparison) {
+    const mine = field(input.mine || ''), pub = field(input.pub || ''), kind = field(input.kind || '', 30);
+    const items = kind ? ['기록 유형 · ' + kind] : [];
+    if (mine && pub && mine !== pub) items.push('내 표현 · ' + mine, '출판본 표현 · ' + pub);
+    if (!items.length) return { id:input.id + '-compare', block:'' };
+    input = { id:input.id + '-compare', text:['번역 비교', ...items].join('\n') };
+  }
+  const lines = input.text.split(/\r\n?|\n/).map(s => s.trim()).filter(Boolean);
+  const bullet = /^(?:[-*+•]|\d+\.)\s+/u;
+  const escape = s => field(s, 12000, true).replaceAll('&','&amp;').replaceAll('<','&lt;')
+    .replaceAll('>','&gt;').replaceAll('%','&#37;').replaceAll('\x60','&#96;')
+    .replace(/([\\[\]*_])/g,'\\$1');
+  const title = lines.length > 1 && !bullet.test(lines[0]) ? escape(lines.shift().replace(/^#+\s+/u,'')) : '메모';
+  const block = lines.length ? ['> [!tip] ' + title, ...lines.map(line => '> - ' + escape(line.replace(bullet,'')))].join('\n') : '';
+  return { id:input.id, block };
+}
+function annotate(body, item, nl) {
+  if (!item) return body;
+  const stamp = text => '%%sien-memo:' + item.id + ':' + crc32(utf8.encode(text)).toString(16) + '%%';
+  const parts = body.split(nl);
+  const next = item.block ? [stamp(item.block), ...item.block.split('\n')] : [];
+  for (let i = 0; i < parts.length; i++) {
+    if (!parts[i].startsWith('%%sien-memo:' + item.id + ':') || !parts[i+1]?.startsWith('> [!tip] ')) continue;
+    let end = i + 2;
+    while (parts[end]?.startsWith('> - ')) end++;
+    if (parts[i] !== stamp(parts.slice(i+1,end).join('\n'))) continue;
+    parts.splice(i,end-i,...next);
+    return parts.join(nl);
+  }
+  return next.length ? append(body,next.join(nl),nl) : body;
+}
 export function prepareSave(input) {
   check(input && Array.isArray(input.items) && input.items.length > 0 && input.items.length <= 128);
   const ordinal = input.number;
@@ -69,12 +106,15 @@ export function prepareSave(input) {
     const e = group[0],
       name = e.word + '.md',
       text = notes.get(name);
+    const selected = e.word === target ? input.annotation : null;
+    const memo = annotation(selected), comparison = annotation(selected, true);
     const example = text.split('\n---\n').slice(1).join('\n---\n').trimEnd();
     check(example.length > 0);
     return {
       name,
       path: folder + '/' + name,
-      text,
+      text: annotate(annotate(text, comparison, '\n'), memo, '\n'),
+      memo, comparison,
       example,
       owner: e.word === owner,
       add: {
@@ -201,6 +241,8 @@ export function mergeNote(prior, plan) {
     } else if (body.split(nl).some((s) => s.trimEnd().endsWith(id))) protect();
     else result = append(body, next, nl);
   } else if (!body.split(nl).some((s) => s.trim() === next)) result = append(body, next, nl);
+  result = annotate(result, plan.comparison, nl);
+  result = annotate(result, plan.memo, nl);
   return head + nl + lines.join(nl) + nl + '---' + (divider || nl) + result;
 }
 function append(body, text, nl) {
@@ -219,5 +261,5 @@ export async function writeExpression(input, adapter) {
     }
   }
   for (const change of changes) await adapter.write(change);
-  return { path: folder + '/' + input.target + '.md', changed: changes.length };
+  return { path: folder + '/' + input.target + '.md', changed: changes.length, ...(input.annotation && { annotated:true }) };
 }

@@ -1,6 +1,7 @@
-import { folder, writeExpression } from './sien-translation-vault.js?v=20261216-3';
+import { folder, writeExpression } from './sien-translation-vault.js?v=20261216-6';
 import { openProgress } from './sien-translation-progress.js?v=20261216-2';
-import { createLibrary } from './sien-translation-library.js?v=20261216-5';
+import { createLibrary, studyDevice } from './sien-translation-library.js?v=20261216-6';
+import { captureSentence, choices, chooseVersion, collectPages, materialize, mergeRecords } from './sien-translation-records.js?v=20261216-6';
 import {
   normalize,
   unique,
@@ -9,21 +10,18 @@ import {
   sourceFrom,
   sourceList,
   utf8,
-  crc32,
-  buildNotes,
   exampleId,
 } from './sien-translation-notes.js?v=20261216-5';
 // Loaded once by the existing study menu. Documents and drafts stay out of the card sync payload.
 const host = document.getElementById('translationRoot');
 const root = host.attachShadow({ mode: 'open' });
-root.innerHTML = `<link rel="stylesheet" href="./sien-translation.css?v=20261216-5">
+root.innerHTML = `<link rel="stylesheet" href="./sien-translation.css?v=20261216-6">
 <main>
  <header class="row">
   <div class="title"><button id="home" class="ghost" aria-label="홈으로"><i data-i="left"></i></button><h1 id="heading">번역 연습</h1></div>
   <div class="align">
    <button id="practice"><i data-i="pen"></i>번역 연습</button>
    <button id="dictionary"><i data-i="note"></i>표현 사전 <span class="count" id="count"></span></button>
-   <button class="files"><i data-i="folder"></i>저장 설정</button>
   </div>
  </header>
  <div class="row" id="tools">
@@ -35,6 +33,7 @@ root.innerHTML = `<link rel="stylesheet" href="./sien-translation.css?v=20261216
   </div>
  </div>
  <div id="alert" role="alert" hidden></div>
+ <details id="recordConflicts" hidden></details>
  <div id="stage"></div>
  <div class="storage"></div>
 </main>
@@ -52,7 +51,7 @@ root.innerHTML = `<link rel="stylesheet" href="./sien-translation.css?v=20261216
  <div id="libraryList"></div>
  <div class="option">
   <h3>자료 불러오기</h3>
-  <p>옵시디언의 ‘자료’ 폴더나 원문과 번역이 담긴 .md 파일을 선택하세요. 같은 GitHub 학습 계정의 기기에서 자료와 마지막 문장 위치를 공유합니다.</p>
+  <p>옵시디언의 ‘자료’ 폴더나 원문과 번역이 담긴 .md 파일을 선택하세요. 같은 GitHub 학습 계정에서 자료, 내 번역, 메모, 표현 사전과 문장 위치를 공유합니다.</p>
   <p id="syncInfo" role="status"></p>
   <div class="align"><button id="selectFolder"><i data-i="folder"></i>폴더 열기</button><button id="selectOne">파일 열기</button></div>
   <input type="file" webkitdirectory multiple hidden id="folderFiles"><input id="oneFile" type="file" hidden accept=".md">
@@ -63,24 +62,6 @@ root.innerHTML = `<link rel="stylesheet" href="./sien-translation.css?v=20261216
    <p>출처　<strong id="sourcePreview"></strong></p>
    <div class="row"><small id="importCount"></small><button id="useBook" class="primary">이 자료로 연습</button></div>
   </div><div id="importError" role="alert"></div>
- </div>
-</dialog>
-<dialog id="exporter" aria-labelledby="exTitle">
- <div class="row"><h2 id="exTitle">저장 설정</h2><button type="button" id="close" class="square" aria-label="닫기"><i data-i="close"></i></button></div>
- <p class="muted" id="summary"></p>
- <p>표현을 저장하면 <b>일본어</b> 폴더에 노트가 생깁니다. 같은 이름의 노트에는 뜻과 예문을 추가합니다. 내 초안과 메모는 이 브라우저에만 남습니다.</p>
- <div class="option" id="browserOptions">
-  <h3>일본어 폴더 연결</h3>
-  <p>브라우저에서는 처음 저장할 때 옵시디언 보관함의 일본어 폴더를 선택해 주세요. 옵시디언 학습 탭에서는 바로 저장됩니다.</p>
-  <button id="connect" class="primary"><i data-i="folder"></i>일본어 폴더 선택</button>
-  <div id="connected" hidden><button id="disconnect">연결 해제</button></div>
-  <p id="result" role="status"></p>
- </div>
- <div class="option">
-  <h3>파일로 받기</h3>
-  <div id="downloads"></div>
-  <p>같은 문장의 표현들은 하나의 예문을 공유합니다. 연결된 노트를 함께 받으려면 전체 파일을 저장하세요.</p>
-  <button id="zip"><i data-i="down"></i>전체 노트 받기 (ZIP)</button>
  </div>
 </dialog>
 `;
@@ -145,6 +126,7 @@ let state = initial(),
   fileWarning = '',
   timer,
   dir = null;
+let device, hasRecords = false, deferredMerge = false;
 let progressStore,
   lastChange,
   saving = 0,
@@ -172,12 +154,24 @@ const record = (i) => ({ i, row: state.rows[i], entries: entriesFor(i) });
 function signature() {
   return JSON.stringify([state.index, state.books, record(state.index)]);
 }
-function save(also = []) {
+function save(also = [], fromCloud = false) {
   if (storageWarning || !progressStore) return;
+  const indexes = unique([state.index, ...also]);
+  if (!fromCloud) {
+    let dirty = false;
+    for (const i of indexes) {
+      if (captureSentence(state.rows[i], entriesFor(i), device)) dirty = true;
+    }
+    if (dirty) {
+      hasRecords = true;
+      book().stamp = Date.now();
+      queueLibrary(1200);
+    }
+  }
   const next = signature();
   if (!also.length && lastChange === next) return;
   lastChange = next;
-  const changes = unique([state.index, ...also]).map(record);
+  const changes = indexes.map(record);
   saving++;
   warn();
   progressStore
@@ -207,7 +201,7 @@ function warn() {
           ? '옵시디언 연결 대기'
           : '첫 저장 시 일본어 폴더 선택';
   root.querySelector('.storage').textContent = [status, destination, libraryStatus].filter(Boolean).join('　·　');
-  $('syncInfo').textContent = libraryStatus || 'GitHub 학습 계정에 연결하면 자료가 자동으로 동기화됩니다.';
+  $('syncInfo').textContent = libraryStatus || 'GitHub 학습 계정에 연결하면 자료와 번역 기록을 함께 동기화합니다.';
 }
 // Browser confirm dialogs are suppressed in cross-origin Obsidian frames.
 function ask(message) {
@@ -232,7 +226,7 @@ function go(i, dict = false, fromSync = false) {
   book(i).at = i - book(i).start;
   if (!fromSync && (state.index !== i || $('library').open)) {
     book(i).stamp = Date.now();
-    if (book(i).id !== 'sample') queueLibrary($('library').open ? 0 : 1600);
+    queueLibrary($('library').open ? 0 : 1600);
   }
   state.index = i;
   inDictionary = dict;
@@ -382,6 +376,7 @@ async function boot() {
   $('stage').textContent = '진행도를 불러오는 중입니다.';
   try {
     if (!embedded) dir = await savedFolder().catch(() => null);
+    device = studyDevice(localStorage);
     progressStore = await openProgress();
     const restored = await progressStore.load();
     const previous = restored ? null : localStorage.getItem(dataKey);
@@ -402,6 +397,14 @@ async function boot() {
       stored.forEach((item, i) => (samples[b.start + i] = item));
     }
     indexEntries();
+    // Old local rows have no clocks. Seed them once without making them look
+    // newer than work on another device. Merge keeps both on a conflict.
+    const migrated = [];
+    for (const [key,r] of Object.entries(state.rows)) {
+      if (captureSentence(r, entriesFor(+key), device, 1)) migrated.push(record(+key));
+      if (r.versions) hasRecords = true;
+    }
+    if (!previous && migrated.length) await progressStore.save(state.index, state.books, migrated, true);
     if (previous) {
       // Keep the legacy snapshot until the new transaction has succeeded.
       await progressStore.save(
@@ -427,6 +430,7 @@ async function boot() {
   warn();
   touchRow(state.index);
   render();
+  showConflicts();
 }
 
 let selection = [],
@@ -602,7 +606,7 @@ function renderExercise() {
       'beforeend',
       '<section><div class="row"><label class="label" for="draft">' +
         icon('pen') +
-        '내 번역</label><small id="len"></small></div><textarea id="draft" placeholder="한국어로 직접 옮겨 보세요." rows="4"></textarea><p id="draftHelp"><kbd>Tab</kbd> 버튼으로 이동　<kbd>Enter</kbd> 출판본 보기</p><div class="row foot"><button id="show" class="primary">' +
+        '내 번역</label><small id="len"></small></div><textarea id="draft" placeholder="한국어로 직접 옮겨 보세요." rows="4"></textarea><div class="row foot"><button id="show" class="primary">' +
         icon('eye') +
         '출판본 보기</button></div></section>',
     );
@@ -685,7 +689,7 @@ function paint(skip = -1) {
 }
 let pendingSelection;
 function readSelection(touch = false) {
-  if (!host.closest('.scr.on') || inDictionary || !row()?.shown || !$('composer') || $('exporter').open)
+  if (!host.closest('.scr.on') || inDictionary || !row()?.shown || !$('composer') || root.querySelector('dialog[open]'))
     return;
   const sel = root.getSelection?.() || window.getSelection();
   if (!sel || sel.isCollapsed || !sel.rangeCount) return;
@@ -831,7 +835,7 @@ function composer() {
     '<label>기록 유형<select id="kind">' +
     kinds.map((k, i) => '<option value="' + i + '">' + k + '</option>').join('') +
     '</select></label></div>' +
-    '<label class="memoField">메모 <small>· 초안과 메모는 이 브라우저에만 저장됩니다.</small><textarea id="memo" rows="2" placeholder="기억할 이유를 적어 주세요."></textarea></label></div></form>';
+    '<label class="memoField">메모<textarea id="memo" rows="3" maxlength="12000" placeholder="첫 줄에 제목을 쓰고 다음 줄부터 목록을 적어 보세요."></textarea></label></div></form>';
   for (const key of [...names, 'word', 'learn', 'memo', 'kind']) $(key).value = f[key];
   showAutoHints();
   setMeta();
@@ -858,10 +862,16 @@ function composer() {
       if (key === 'level') f.keepLevel = $('level').value !== 'auto';
       refresh();
     };
-  $('more').onclick = () => {
-    $('detail').hidden = !$('detail').hidden;
+  function showDetails(open) {
+    $('detail').hidden = !open;
     $('more').setAttribute('aria-expanded', String(!$('detail').hidden));
     $('more').innerHTML = '메모 및 속성 ' + icon($('detail').hidden ? 'more' : 'less');
+  }
+  showDetails(f.expanded ?? !!(!f.edit && f.memo));
+  $('more').onclick = () => {
+    f.expanded = $('detail').hidden;
+    showDetails(f.expanded);
+    save();
   };
   for (const [id, k] of [
     ['own', 'mine'],
@@ -935,6 +945,7 @@ async function register() {
   const data = { ...e, id: id || crypto.randomUUID(), created: old?.created || new Date().toISOString() };
   data.titleChecked = true;
   delete data.edit;
+  delete data.expanded;
   Object.assign(data, resolveMeta(data));
   if (!data.pub && samples[data.i][1].includes(data.learn)) data.pub = data.learn;
   if (!data.mine && state.rows[data.i].draft.includes(data.learn)) data.mine = data.learn;
@@ -1171,143 +1182,6 @@ function useCase(e) {
   );
 }
 
-function notes() {
-  return buildNotes({ entries: state.entries, groups: groups(), book, samples, bounds, resolveMeta });
-}
-function makeZip(files) {
-  const entries = [],
-    directory = [];
-  const now = new Date(),
-    tm = (now.getHours() << 11) | (now.getMinutes() << 5) | (now.getSeconds() >> 1),
-    dt = ((now.getFullYear() - 1980) << 9) | ((now.getMonth() + 1) << 5) | now.getDate();
-  const u16 = (n) => [n & 255, (n >>> 8) & 255],
-    u32 = (n) => [...u16(n), ...u16(n >>> 16)];
-  let offset = 0,
-    size = 0;
-  for (const [file, text] of files) {
-    const n = utf8.encode(folder + '/' + file),
-      b = utf8.encode(text);
-    const fields = [
-      ...u16(20),
-      ...u16(2048),
-      0,
-      0,
-      ...u16(tm),
-      ...u16(dt),
-      ...u32(crc32(b)),
-      ...u32(b.length),
-      ...u32(b.length),
-      ...u16(n.length),
-      0,
-      0,
-    ];
-    const start = new Uint8Array([80, 75, 3, 4, ...fields, ...n]);
-    const detail = new Uint8Array([
-      80,
-      75,
-      1,
-      2,
-      20,
-      0,
-      ...fields,
-      ...new Array(10).fill(0),
-      ...u32(offset),
-      ...n,
-    ]);
-    entries.push(start, b);
-    directory.push(detail);
-    size += detail.length;
-    offset += start.length + b.length;
-  }
-  const last = new Uint8Array([
-    80,
-    75,
-    5,
-    6,
-    0,
-    0,
-    0,
-    0,
-    ...u16(files.size),
-    ...u16(files.size),
-    ...u32(size),
-    ...u32(offset),
-    0,
-    0,
-  ]);
-  return new Blob([...entries, ...directory, last], { type: 'application/zip' });
-}
-function downloadZip() {
-  const files = notes();
-  if (!files.size) return;
-  const a = document.createElement('a');
-  a.href = URL.createObjectURL(makeZip(files));
-  a.download = '번역표현.zip';
-  a.click();
-  setTimeout(() => URL.revokeObjectURL(a.href), 1500);
-  toast('표현 노트를 ZIP으로 묶었습니다.');
-}
-function exportInfo() {
-  const count = byWord.size;
-  $('summary').textContent = count
-    ? '표현 사전 · 노트 ' + count + '개'
-    : '등록한 표현마다 단어 노트가 하나씩 저장됩니다.';
-  $('zip').disabled = !count;
-  $('downloads').replaceChildren();
-  const download = document.createElement('select');
-  download.setAttribute('aria-label', '표현 노트 선택');
-  for (const g of groups()) download.add(new Option(g[0].word + '.md'));
-  if (count) {
-    const button = document.createElement('button');
-    button.textContent = '노트 받기';
-    button.onclick = () => {
-      const name = download.value,
-        content = notes().get(name);
-      if (!content) return;
-      const a = document.createElement('a');
-      a.href = URL.createObjectURL(new Blob([content], { type: 'text/markdown;charset=utf-8' }));
-      a.download = name;
-      a.click();
-      setTimeout(() => URL.revokeObjectURL(a.href), 1500);
-    };
-    $('downloads').append(download, button);
-  }
-  $('browserOptions').hidden = embedded;
-  $('connect').hidden = !!dir;
-  $('connected').hidden = !dir;
-  $('result').textContent = dir ? '일본어 폴더에 바로 저장합니다.' : '';
-}
-function openExport() {
-  exportInfo();
-  $('exporter').showModal();
-}
-root.querySelectorAll('.files').forEach((b) => (b.onclick = openExport));
-$('close').onclick = () => $('exporter').close();
-$('zip').onclick = downloadZip;
-$('disconnect').onclick = async () => {
-  try {
-    await savedFolder(null);
-    dir = null;
-    fileWarning = '';
-    lastFile = '';
-    warn();
-    exportInfo();
-  } catch {
-    $('result').textContent = '폴더 연결 정보를 변경할 수 없습니다.';
-  }
-};
-$('connect').onclick = async () => {
-  try {
-    await connectFolder(true);
-    fileWarning = '';
-    lastFile = '';
-    warn();
-    exportInfo();
-  } catch (error) {
-    $('result').textContent =
-      error.name === 'AbortError' ? '폴더 선택을 취소했습니다.' : '보관함의 일본어 폴더를 선택해 주세요.';
-  }
-};
 async function digest(text) {
   const bytes = await crypto.subtle.digest('SHA-256', utf8.encode(text));
   return Array.from(new Uint8Array(bytes), (b) => b.toString(16).padStart(2, '0')).join('');
@@ -1341,11 +1215,11 @@ function savedFolder(handle) {
     };
   });
 }
-async function connectFolder(force = false) {
+async function connectFolder() {
   if (embedded) throw Error('일본어 학습 탭을 다시 열어 옵시디언에 연결해 주세요.');
   if (!window.showDirectoryPicker)
     throw Error('이 브라우저에서는 폴더를 연결할 수 없습니다. 옵시디언의 일본어 학습 탭에서 저장해 주세요.');
-  if (!force && dir) {
+  if (dir) {
     const access = { mode: 'readwrite' };
     if (
       !dir.queryPermission ||
@@ -1353,7 +1227,8 @@ async function connectFolder(force = false) {
       (await dir.requestPermission(access)) === 'granted'
     )
       return dir;
-    throw Error('일본어 폴더에 쓰기 권한이 필요합니다. 저장 설정에서 폴더를 다시 연결해 주세요.');
+    dir = null;
+    await savedFolder(null).catch(() => {});
   }
   const picked = await window.showDirectoryPicker({ mode: 'readwrite', id: 'sien-japanese-notes' });
   let sub = picked;
@@ -1402,7 +1277,7 @@ async function writeFolder(expression) {
 function expressionPacket(entry) {
   const i = entry.i,
     b = book(i);
-  // Only send the selected sentence. Keep all personal drafts and memos local.
+  // Only the selected note receives its memo and compared phrases, never the full draft.
   const items = entriesFor(i).slice();
   const at = items.findIndex((e) => e.id === entry.id);
   if (at < 0) items.push(entry);
@@ -1415,6 +1290,10 @@ function expressionPacket(entry) {
     original: samples[i][0],
     published: samples[i][1],
     target: entry.word,
+    annotation: {
+      id: entry.id, text: entry.memo || '', kind: entry.kind ? kinds[entry.kind] : '',
+      ...(entry.mine && entry.pub && entry.mine !== entry.pub ? { mine:entry.mine, pub:entry.pub } : {}),
+    },
     keepLevel: entry.keepLevel === true,
     items: items.map(({ word, jp, pub, learn, part, reading, level, created, offsets }) => ({
       word,
@@ -1487,6 +1366,8 @@ async function writeEntry(entry, options = {}) {
       ? window.SienTranslationHost.save(packet)
       : writeFolder(packet));
     lastFile = result.path;
+    if ((entry.memo || packet.annotation.mine || packet.annotation.kind) && !result.annotated)
+      fileWarning = '추가 기록은 표현 사전에 저장했습니다. 이 기기의 일본어 학습 플러그인을 업데이트한 뒤 노트에 다시 저장해 주세요.';
     if (options.autoLemma && result.lemma && validName(result.lemma)) {
       entry.word = result.lemma;
       if (options.autoReading) entry.reading = hints(entry.word).reading;
@@ -1512,6 +1393,7 @@ async function writeEntry(entry, options = {}) {
   } finally {
     writing = false;
     main.inert = false;
+    resumeMerge();
     warn();
   }
 }
@@ -1547,9 +1429,82 @@ function receivePosition(point) {
   target.stamp = point.stamp;
   go(target.start + point.at, false, true);
 }
+function adopt(touched) {
+  if (!touched.length) return;
+  hasRecords = true;
+  state.entries = materialize(state.rows, state.entries, touched, blank);
+  indexEntries();
+  save(touched, true);
+  if (inDictionary) {
+    sourceHeader();
+    listResults();
+  } else if (touched.includes(state.index)) render();
+  else sourceHeader();
+  showConflicts();
+}
+function showConflicts() {
+  const area = $('recordConflicts');
+  const summary = document.createElement('summary');
+  area.replaceChildren(summary);
+  let count = 0;
+  for (const [key, r] of Object.entries(state.rows)) {
+    const i = Number(key);
+    for (const [field, heads] of Object.entries(r.versions || {})) {
+      if (heads.length === 1 && !heads[0].copies) continue;
+      const options = choices(heads);
+      if (options.length < 2) continue;
+      count++;
+      const box = document.createElement('div');
+      const label = field === 'draft' ? '내 번역' : field === 'form' ? '작성 중인 표현' : '표현 사전';
+      box.textContent = book(i).title + ' · ' + numberText(i) + '번째 문장 · ' + label;
+      options.forEach((v,n) => {
+        const desc = document.createElement('p');
+        desc.textContent = !v ? '비운 기록' : field === 'draft' ?
+          v.draft + (v.shown ? ' (비교 완료)' : ' (작성 중)') :
+          [v.jp, v.learn, v.mine, v.pub, v.word, v.reading, v.part, v.level && 'N' + v.level,
+            kinds[v.kind], v.memo].filter(Boolean).join(' · ');
+        const button = document.createElement('button');
+        button.textContent = v ? '이 기록 사용' : '비운 상태 유지';
+        button.onclick = () => {
+          if (r.versions[field] !== heads) { showConflicts(); return; }
+          chooseVersion(r, field, n, device);
+          adopt([i]);
+          queueLibrary();
+        };
+        box.append(desc,button);
+      });
+      area.append(box);
+    }
+  }
+  area.hidden = count === 0;
+  summary.textContent = '기기별로 다르게 작성한 기록 ' + count + '건 · 사용할 기록 선택';
+}
+function mergeStudy(pages, writer) {
+  if (writer !== device || storageWarning) throw Error('번역 기록 저장을 확인해 주세요.');
+  deferredMerge = false;
+  const touched = mergeRecords(state.books, state.rows, pages, blank, i => {
+    // A render during typing would replace the active input and break Korean IME.
+    if (writing || root.querySelector('dialog[open]') ||
+        (!inDictionary && state.index === i && document.hasFocus() &&
+          root.activeElement?.matches('input,textarea,select'))) {
+      deferredMerge = true;
+      return true;
+    }
+    return false;
+  });
+  adopt(touched);
+  return collectPages(state.books, state.rows, device, pages);
+}
+function resumeMerge() {
+  if (deferredMerge && !writing && !root.querySelector('dialog[open]')) queueLibrary(200);
+}
+root.addEventListener('focusout', resumeMerge);
+root.addEventListener('close', resumeMerge, true);
 function queueLibrary(delay = 0, fresh = false) {
   if (!libraryAccount() || storageWarning) return;
   libraryFresh ||= fresh;
+  libraryStatus = '연습 기록 동기화 대기';
+  warn();
   clearTimeout(libraryTimer);
   if (libraryBusy) { libraryPending = true; return; }
   libraryTimer = setTimeout(syncLibrary, Math.max(delay, nextWrite - Date.now()));
@@ -1557,7 +1512,7 @@ function queueLibrary(delay = 0, fresh = false) {
 async function syncLibrary() {
   if (libraryBusy || !libraryAccount() || storageWarning) return;
   libraryBusy = true;
-  libraryStatus = '자료 동기화 중…';
+  libraryStatus = '연습 기록 동기화 중…';
   warn();
   const fresh = libraryFresh;
   libraryFresh = false;
@@ -1568,24 +1523,30 @@ async function syncLibrary() {
       const b = book();
       const uploaded = await library.sync({
         books: state.books.slice(1).map(({ id, category, title, count, start }) => ({ id, category, title, count, start })),
-        position: b.id === 'sample' ? null : { id: b.id, at: b.at || 0, stamp: b.stamp || 1 },
+        position: b.id === 'sample' && !b.stamp ? null : { id: b.id, at: b.at || 0, stamp: b.stamp || 1 },
+        study: { hasData: hasRecords, merge: mergeStudy },
         pairs: item => samples.slice(item.start, item.start + item.count),
         accept: acceptBook, receive: receivePosition, fresh,
       });
-      if (uploaded) nextWrite = Date.now() + 10000;
+      if (uploaded) nextWrite = Date.now() + 4500;
     });
     initialLoad = false;
     lastLibraryRead = Date.now();
-    libraryStatus = libraryAccount() ? '자료 동기화 완료' : '';
+    libraryStatus = !libraryAccount() ? '' : deferredMerge ? '입력을 마치면 다른 기기의 기록을 불러옵니다.' :
+      libraryPending ? '연습 기록 동기화 대기' : '연습 기록 동기화 완료';
   } catch (error) {
-    libraryStatus = error.message?.includes('연결 계정이 달라') ? error.message : '자료 동기화 대기 · 이 기기에 보관 중';
+    libraryStatus = error.message?.includes('연결 계정이 달라') ? error.message : '연습 기록 동기화 대기 · 이 기기에 보관 중';
     retry = Math.max(60000, (error.retryAt || 0) - Date.now());
   } finally {
     libraryBusy = false;
     warn();
-    if (libraryPending || retry) {
+    if (retry) {
       libraryPending = false;
-      queueLibrary(retry || 1200);
+      clearTimeout(libraryTimer);
+      libraryTimer = setTimeout(syncLibrary, retry);
+    } else if (libraryPending) {
+      libraryPending = false;
+      queueLibrary(1200);
     }
   }
 }
@@ -1623,7 +1584,7 @@ window.addEventListener('sien-translation-titles', ({ detail }) => {
 void checkLegacyTitles();
 export async function syncExisting() {
   await ready;
-  if (!opened && state.books.length > 1) queueLibrary(0, true);
+  if (!opened && (state.books.length > 1 || hasRecords)) queueLibrary(0, true);
 }
 export async function practiceOpened() {
   await ready;
@@ -1633,7 +1594,15 @@ export async function practiceOpened() {
 }
 window.addEventListener('sien-library-connected', () => ready.then(() => queueLibrary(0, true)));
 window.addEventListener('online', () => ready.then(() => queueLibrary(0, true)));
+setInterval(() => {
+  if (document.visibilityState === 'visible' && host.closest('.scr')?.classList.contains('on') &&
+      Date.now() - lastLibraryRead > 40000 && !libraryBusy && !storageWarning) queueLibrary();
+}, 45000);
 document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'hidden' && libraryStatus.includes('대기') && libraryAccount() && !libraryBusy) {
+    clearTimeout(libraryTimer);
+    void syncLibrary();
+  }
   if (document.visibilityState === 'visible' && host.closest('.scr')?.classList.contains('on')) {
     initialLoad = true;
     ready.then(() => queueLibrary(0, true));
