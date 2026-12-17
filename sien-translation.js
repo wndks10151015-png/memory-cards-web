@@ -148,6 +148,7 @@ let state = initial(),
   inDictionary = false,
   storageWarning = '',
   fileWarning = '',
+  removeWarning = '',
   timer,
   dir = null;
 let device, hasRecords = false, deferredMerge = false;
@@ -213,7 +214,7 @@ function save(also = [], fromCloud = false) {
 }
 
 function warn() {
-  $('alert').textContent = [storageWarning, fileWarning].filter(Boolean).join(' ');
+  $('alert').textContent = [storageWarning, fileWarning, removeWarning].filter(Boolean).join(' ');
   $('alert').hidden = !$('alert').textContent;
   const status = storageWarning ? '브라우저 저장 중단' : saving ? '진행도 저장 중…' : '진행도 자동 저장';
   const destination = removing ? '표현 삭제 확인 중…' : writing
@@ -244,8 +245,20 @@ function toast(s) {
   $('toast').hidden = false;
   timer = setTimeout(() => ($('toast').hidden = true), 2600);
 }
+// A failed deletion belongs to the current expression, not to the next
+// sentence. Never clear a storage or export failure while navigating.
+function clearRemoveWarning() {
+  if (!removeWarning) return;
+  if ($('toast').textContent === removeWarning) {
+    clearTimeout(timer);
+    $('toast').hidden = true;
+  }
+  removeWarning = '';
+  warn();
+}
 function go(i, dict = false, fromSync = false) {
   if (!samples[i]) return;
+  if (i !== state.index || dict !== inDictionary) clearRemoveWarning();
   if ($('sentences').open) $('sentences').close();
   touchRow(i);
   book(i).at = i - book(i).start;
@@ -1016,6 +1029,7 @@ function composer() {
     $(id).onclick = () => pickTranslation(k, f[k], f.offsets[names.indexOf(k)], -1, true);
   if (f.edit) $('removeExpression').onclick = () => removeEntry(f.edit);
   $('reset').onclick = () => {
+    clearRemoveWarning();
     row().form = blank();
     composer();
   };
@@ -1188,6 +1202,7 @@ async function editEntry(id) {
     !(await ask('입력 중인 표현을 비우고 이 기록을 수정할까요?'))
   )
     return;
+  clearRemoveWarning();
   r.form = { ...blank(), ...e, offsets: [...e.offsets], edit: id };
   if (inDictionary || state.index !== e.i) go(e.i);
   else composer();
@@ -1200,7 +1215,7 @@ async function removeEntry(id) {
   if (choices(r.versions?.['entry/'+id] || []).length > 1)
     return toast('다른 기기의 수정 기록을 먼저 확인해 주세요.');
   writing = removing = main.inert = true;
-  fileWarning = '';
+  clearRemoveWarning();
   warn();
   try {
     let message = '표현 사전에서 삭제했습니다.';
@@ -1237,8 +1252,8 @@ async function removeEntry(id) {
     else { composer(); savedList(); }
     toast(storageWarning || message);
   } catch (err) {
-    fileWarning = err.message || '삭제하지 못했습니다. 노트를 확인해 주세요.';
-    toast(fileWarning);
+    removeWarning = err.message || '삭제하지 못했습니다. 노트를 확인해 주세요.';
+    toast(removeWarning);
   } finally {
     writing = removing = main.inert = false;
     resumeMerge();
@@ -1575,6 +1590,7 @@ function applyDictionaryResult(entry, result) {
 }
 async function writeEntry(entry, options = {}) {
   if (!entry || writing) return false;
+  clearRemoveWarning();
   const main = root.querySelector('main');
   writing = true;
   main.inert = true;
