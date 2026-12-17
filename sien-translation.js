@@ -1405,7 +1405,7 @@ async function folderSelection(expression) {
   let match;
   try {
     if (!analyzeJapanese) {
-      const { createJapaneseAnalyzer } = await import('./sien-translation-japanese.js?v=1');
+      const { createJapaneseAnalyzer } = await import('./sien-translation-japanese.js?v=2');
       analyzeJapanese = createJapaneseAnalyzer(async () => {
         const response = await fetch(new URL('./vendor/kuromoji-ipadic/ipadic.bin', import.meta.url));
         if (!response.ok) throw Error('IPADIC');
@@ -1413,6 +1413,10 @@ async function folderSelection(expression) {
       }, async () => {
         const response = await fetch(new URL('./vendor/jmdict/verbs.json', import.meta.url));
         if (!response.ok) throw Error('JMdict');
+        return response.json();
+      }, async () => {
+        const response = await fetch(new URL('./vendor/jmdict/expressions.json', import.meta.url));
+        if (!response.ok) throw Error('JMdict expressions');
         return response.json();
       });
     }

@@ -110,8 +110,25 @@ function interpret(tokens,forms) {
   return {lemma,reading,kind,part:({verb:'동사',adjective:'형용사',noun:'명사'})[kind]};
 }
 
+// Do not promote arbitrary clauses to dictionary entries. Keep the entire
+// prefix, including case particles, and only inflect the final predicate.
+function expressionCandidate(tokens,forms) {
+  if (tokens.length<2 || tokens.some(t=>t.word_type!=='KNOWN'||!t.reading||t.reading==='*')) return null;
+  let last=tokens.length-1;
+  while (last>0 && auxiliary(tokens[last])) last--;
+  const predicate=tokens[last];
+  if (!last || !['動詞','形容詞'].includes(predicate.pos) || !predicate.basic_form || predicate.basic_form==='*') return null;
+  const reading=baseReading(predicate,forms);
+  if (!reading) return null;
+  const prefix=tokens.slice(0,last);
+  return {
+    lemma:prefix.map(t=>t.surface_form).join('')+predicate.basic_form,
+    reading:hiragana(prefix.map(t=>t.reading).join(''))+reading,
+  };
+}
+
 // Offsets come from the original selection, before Unicode normalization.
-// Reject partial words and phrases spanning independent lexical tokens.
+// Reject partial words even when the selected text occurs elsewhere.
 function locate(text,word,offset) {
   if (typeof text!=='string' || !word || word.length>60) return null;
   if (!Number.isSafeInteger(offset) || offset<0) {
@@ -125,8 +142,8 @@ function locate(text,word,offset) {
   return {text:left+selected+right,start:left.length,end:left.length+selected.length};
 }
 
-export function createJapaneseAnalyzer(loadBytes,loadVerbTags) {
-  let pending, tags;
+export function createJapaneseAnalyzer(loadBytes,loadVerbTags,loadExpressions) {
+  let pending, tags, expressions;
   async function load() {
     const bytes=await loadBytes();
     const stream=new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'));
@@ -151,6 +168,17 @@ export function createJapaneseAnalyzer(loadBytes,loadVerbTags) {
     }
     if (pos!==span.end) return null;
     const result=interpret(selected,forms);
+    if (!result && loadExpressions) {
+      const candidate=expressionCandidate(selected,forms);
+      if (!candidate) return null;
+      try {
+        expressions ??= Promise.resolve().then(loadExpressions).catch(e=>{expressions=undefined;throw e;});
+        const readings=(await expressions)[candidate.lemma];
+        if (Array.isArray(readings) && readings.includes(candidate.reading))
+          return {...candidate,kind:'expression',part:'관용구'};
+      } catch { /* Let the normal dictionary search handle incomplete installs. */ }
+      return null;
+    }
     // IPADIC sometimes labels surnames in front of an honorific as common nouns.
     if (result?.kind==='noun' && /^(さん|氏|様|さま|くん|君|先生)/.test(span.text.slice(span.end))) return null;
     if (result?.kind==='verb' && result.reading && loadVerbTags) {

@@ -68,3 +68,34 @@ test('offline verb tags require matching spelling and reading and reuse one data
   const missing=createJapaneseAnalyzer(()=>bytes,async()=>({'読む/ほか':1}));
   assert.equal((await missing('本を読んだ。','読んだ')).part,'');
 });
+
+test('whole dictionary expressions keep their prefix and normalize the final predicate only',async()=>{
+  const {createJapaneseAnalyzer}=await modulePromise;
+  let loads=0;
+  const analyze=createJapaneseAnalyzer(()=>bytes,null,async()=>{loads++;return require('./vendor/jmdict/expressions.json')});
+  for(const [left,surface,right,lemma,reading] of [
+    ['人が','列をなして','歩く。','列をなす','れつをなす'],
+    ['人が','列を成していた','。','列を成す','れつをなす'],
+    ['皆が','列を作った','。','列を作る','れつをつくる'],
+    ['彼は','首をかしげた','。','首をかしげる','くびをかしげる'],
+    ['特に','気を付けていた','。','気を付ける','きをつける'],
+    ['彼は','頭が痛かった','。','頭が痛い','あたまがいたい'],
+    ['人が','列をなす','。','列をなす','れつをなす'],
+  ]) assert.deepEqual(await analyze(left+surface+right,surface,left.length),
+    {lemma,reading,kind:'expression',part:'관용구'},surface);
+  for(const [text,surface] of [['本を読んだ。','本を読んだ'],['駅で降りた。','駅で降りた'],
+    ['列をなして歩く。','列をなして歩く'],['気を付けて。','気を付'],['列をなした列をなした','列をなした']])
+    assert.equal(await analyze(text,surface),null,surface);
+  assert.equal(loads,1);
+});
+test('a missing expression file can recover and a mismatched reading is not substituted',async()=>{
+  const {createJapaneseAnalyzer}=await modulePromise;
+  let calls=0;
+  const analyze=createJapaneseAnalyzer(()=>bytes,null,async()=>{
+    if(!calls++)throw Error('still syncing');
+    return {'列をなす':['れつをなす'],'列を作る':['ほか']};
+  });
+  assert.equal(await analyze('列をなした。','列をなした'),null);
+  assert.equal((await analyze('列をなした。','列をなした')).reading,'れつをなす');
+  assert.equal(await analyze('列を作って。','列を作って'),null);
+});

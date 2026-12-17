@@ -4,7 +4,7 @@ documentation are available at
 https://www.edrdg.org/wiki/index.php/JMdict-EDICT_Dictionary_Project
 https://www.edrdg.org/edrdg/licence.html
 
-The separate verbs.json data file is an adaptation distributed under
+The separate verbs.json and expressions.json files are adaptations distributed under
 the same Creative Commons Attribution-ShareAlike 4.0 International licence.
 https://creativecommons.org/licenses/by-sa/4.0/
 Source snapshot 2026-12-15 via scriptin/jmdict-simplified
@@ -16,4 +16,5 @@ SIEN extracts Japanese verb spellings, readings and vi/vt tags.
 The key combines the dictionary form, a slash and the kana reading.
 Tags are 1 for intransitive, 2 for transitive, 3 for both in one entry.
 Conflicts across different entries are omitted.
+expressions.json maps JMdict expression spellings to their applicable kana readings.
 No EDRDG endorsement is implied.
