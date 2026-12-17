@@ -1,7 +1,7 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const crypto = require('node:crypto');
-const { createLibrary } = require('./sien-translation-library.js');
+const { createLibrary, syncVaultReviews } = require('./sien-translation-library.js');
 function fixture() {
   const gists = new Map(), calls = [];
   const cfg = { username: 'reader', gistId: 'a'.repeat(32), token: 'fixture' };
@@ -33,7 +33,9 @@ function fixture() {
   }
   function device() {
     const mem = new Map();
+    const keyStore={get:async k=>mem.get(k),set:async(k,v)=>{mem.set(k,structuredClone(v));return true;}};
     const library = createLibrary({
+      keyStore,
       request, account: () => cfg, headers: t => ({Authorization:'test '+t}),
       storage:{getItem:k=>mem.get(k),setItem:(k,v)=>mem.set(k,v)},
       cooldown:()=>({read:()=>null,save:()=>{}}),
@@ -51,7 +53,15 @@ function fixture() {
         accept: async (b,rows)=>{books.push(b);items.set(b.id,rows);},
         receive:p=>points.push(p),fresh:true});
     }
-    return { add, sync, books, items, points };
+    function replica(exchange,position,study){
+      return library.local({books:[...books],pairs:b=>items.get(b.id),position,study,
+        accept:async(b,rows)=>{books.push(b);items.set(b.id,rows);},receive:p=>points.push(p)},exchange);
+    }
+    function reviews(exchange,id,pending){
+      return syncVaultReviews({exchange,account:()=>cfg,storage:{getItem:k=>mem.get(k)},keyStore},
+        require('./sien-study.js'),id,pending);
+    }
+    return { add, sync, books, items, points, replica, reviews };
   }
   return { gists, calls, cfg, device, rawReads:()=>rawReads };
 }
@@ -123,4 +133,47 @@ test('encrypted corrections round-trip independently without changing the book',
   await b.sync(null,{merge:pages=>{copies=pages;return [];}});
   assert.equal(copies.length,2);
   assert.equal(copies.find(p=>p.corrections).items[0][2].value,text);
+});
+
+test('two devices exchange 13,579 rows, position, drafts and review IDs while cloud is unavailable',async()=>{
+  const f=fixture(),a=f.device(),b=f.device(),vault=new Map();
+  const exchange=async q=>{
+    assert(!q.token);
+    if(q.op==='list')return [...vault.keys()];
+    if(q.op==='read')return vault.get(q.name);
+    assert.equal(q.op,'put');assert.equal(q.previous,vault.get(q.name));vault.set(q.name,q.content);return true;
+  };
+  assert.equal(await a.replica(exchange),null);
+  a.add('부트스트랩');await a.sync();await b.sync();
+  const before=f.calls.length,id=a.add('검증',13579);
+  const draft='작업 중인 원고',memo='내 메모';
+  for(let n=1;n<=150;n++){
+    await a.replica(exchange,{id,at:n,stamp:n},{merge:(docs,device)=>[
+      {device,book:id,page:0,items:[[n,'draft',draft],[n,'form',{memo}],[n,'entry:one',{jp:'列をなす'}]]},
+      {device,book:id,page:0,corrections:true,items:[[n,'original','교정']]}
+    ]});
+  }
+  let docs;
+  await b.replica(exchange,null,{merge:pages=>{docs=pages;return [];}});
+  assert.equal(b.items.get(id).length,13579);assert.equal(b.points.at(-1).at,150);
+  assert.equal(docs.length,2);assert.equal(docs.find(p=>!p.corrections).items[1][2].memo,memo);
+  const event={id:'e1',at:1,change:{states:{test:{u:12}}}};
+  const writer=crypto.randomUUID();
+  await a.reviews(exchange,writer,[event]); await a.reviews(exchange,writer,[event]);
+  const grades=await b.reviews(exchange,crypto.randomUUID(),[]);
+  assert.deepEqual(grades.flatMap(d=>d.events),[event]);
+  assert.equal(f.calls.length,before);
+  assert(!JSON.stringify([...vault]).match(/원고|메모|列をなす|검증|fixture|개인 번역 자료/));
+  const name=[...vault.keys()].find(n=>n.startsWith('practice-'));
+  vault.set(name,vault.get('book-'+id+'.json'));await assert.rejects(b.replica(exchange,null,{merge:()=>[]}));
+  f.cfg.gistId='b'.repeat(32);assert.equal(await b.replica(exchange),null);
+});
+test('Gist budget preserves a reserve and respects the server clock until the reset',()=>{
+  const {writeWindow}=require('./sien-network.js');
+  const limits=left=>new Headers({'x-ratelimit-resource':'gist_update','x-ratelimit-remaining':String(left),
+    'x-ratelimit-limit':'100','x-ratelimit-reset':'3601','date':new Date(1000).toUTCString()});
+  assert.equal(writeWindow(limits(0),100),3601100);
+  assert.equal(writeWindow(limits(10),100),3601100);
+  assert(writeWindow(limits(80),100)<writeWindow(limits(40),100));
+  assert.equal(writeWindow(new Headers(),100),0);
 });

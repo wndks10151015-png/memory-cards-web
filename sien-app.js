@@ -22,6 +22,10 @@
     if(e.code==='RATE_LIMIT')e.retryAt=Math.max(e.retryAt||0,Date.now()+N.delay(e,failures));
     logFailure(e);
     const cfg=getGistConfig();if(cfg?.gistId)N.cooldown(localStorage,cfg.gistId).save(e);
+    if(cfg?.gistId&&e.rate?.resource==='gist_update'&&e.rate.kind==='primary'){
+      N.pacing(localStorage,cfg.gistId).deferWrite(e.retryAt);
+      setSyncStatusUI('pending');scheduleGistAutoSync();return;
+    }
     if(e.retryable){
       rateUntil=Math.max(rateUntil,e.retryAt||0);nextRetryAt=Date.now()+N.delay(e,failures)+Math.floor(Math.random()*1000);
       setSyncStatusUI('pending');
@@ -53,7 +57,7 @@
     try{localStorage.setItem(PENDING+e.id,JSON.stringify(e));}catch{throw new Error('학습 기록을 기기에 저장하지 못했습니다. 이 창을 닫지 말고 저장 공간을 확보해 주세요.');}
     if(change.learning)now.learning=SienSessions.commit(now.learning,change.learning,e);
     for(const k of change.removedLogs||[])explicitUndo.delete(k);
-    clock=e.at;baseline=now;scheduleGistAutoSync();
+    clock=e.at;baseline=now;scheduleGistAutoSync();queueReplica();
     chain=chain.then(()=>put(CACHE,now)).catch(error);
   }
   function apply(p,blocked=[]){
@@ -88,7 +92,10 @@
     }
   }
   function waitForRequest(cfg,includeWrite=false){
-    rateUntil=Math.max(rateUntil,N.cooldown(localStorage,cfg.gistId).read()?.until||0);
+    const wait=N.cooldown(localStorage,cfg.gistId).read();
+    if(wait?.rate?.resource==='gist_update'&&wait.rate.kind==='primary'){
+      N.pacing(localStorage,cfg.gistId).deferWrite(wait.until);
+    }else rateUntil=Math.max(rateUntil,wait?.until||0);
     const pace=N.pacing(localStorage,cfg.gistId).read();
     return Math.max(rateUntil,nextRetryAt,pace.readUntil,includeWrite?pace.writeUntil:0);
   }
@@ -98,9 +105,28 @@
     else if(manual)toast('변경 기록을 보관했습니다. 잠시 후 자동으로 동기화합니다.');
     return false;
   }
-  let verifiedStudyAccount;
+  let verifiedStudyAccount,hostAccount,replicaTimer;
+  // Capture is durable before either transport starts. A vault copy never
+  // acknowledges the GitHub outbox. Merge both journals by immutable event ID.
+  async function vaultReviews(){
+    const exchange=window.SienTranslationHost?.exchange;
+    if(!exchange||!deviceId||!translationAccount()||!navigator.locks)return [];
+    try{
+      return await navigator.locks.request('sien-vault-reviews-v1',async()=>{
+        const {syncVaultReviews}=await import('./sien-translation-library.js?v=20261217-8');
+        return await syncVaultReviews({account:translationAccount,exchange,storage:localStorage,
+          keyStore:{get:idbGet}},S,deviceId,pending())||[];
+      });
+    }catch{return [];} // Keep the original journal and the durable queue on transport failure.
+  }
+  function queueReplica(){
+    if(!window.SienTranslationHost?.exchange)return;
+    clearTimeout(replicaTimer);replicaTimer=setTimeout(()=>void vaultReviews(),350);
+  }
   function translationAccount(){
     const cfg=getGistConfig();
+    if(window.SienTranslationHost?.exchange && cfg?.token && cfg.token===hostAccount?.token &&
+      cfg.gistId===hostAccount.gistId && cfg.username===hostAccount.username)return cfg;
     if(cfg?.token && cfg.token===verifiedStudyAccount?.token && cfg.gistId===verifiedStudyAccount.gistId &&
       cfg.username===verifiedStudyAccount.username)return cfg;
   }
@@ -112,11 +138,12 @@
     if(method==='GET'){pace.markRead();nextLiveAt=Date.now()+LIVE_INTERVAL;}else {pace.markWrite();metadataCache=null;}
     const g=await N.request('https://api.github.com/gists/'+cfg.gistId,opts,method==='PATCH'?'write':'metadata',{
       cached:method==='GET'?metadataCache?.value:undefined,
-      onResponse:r=>{notModified=r.status===304;etag=r.headers.get('etag')||'';serverNow=Date.parse(r.headers.get('date'))||Date.now();}
+      onResponse:r=>{if(method==='PATCH')pace.deferWrite(N.writeWindow(r.headers));notModified=r.status===304;etag=r.headers.get('etag')||'';serverNow=Date.parse(r.headers.get('date'))||Date.now();}
     });
     if(g.public||g.truncated||g.owner?.login?.toLowerCase()!==cfg.username?.toLowerCase())throw new Error('Gist 소유자 또는 전체 파일 목록을 확인할 수 없습니다.');
     if(method==='GET')metadataCache={value:g,etag:etag||(notModified?metadataCache?.etag:'')};
-    if(!translationAccount() && g.public===false && g.id===cfg.gistId && g.files?.[WEB]){
+    if((verifiedStudyAccount?.token!==cfg.token||verifiedStudyAccount?.gistId!==cfg.gistId) &&
+      g.public===false && g.id===cfg.gistId && g.files?.[WEB]){
       verifiedStudyAccount={token:cfg.token,gistId:cfg.gistId,username:cfg.username};
       window.dispatchEvent(new Event('sien-library-connected'));
     }
@@ -166,8 +193,9 @@
     await saveFiles(names);return {p,docs,blocked,vaultId};
   }
   async function receiveView(remote){
+    const replica=await vaultReviews();
     capture();await chain;
-    const merge=()=>S.merge(remote.p,[...remote.docs,{schema:1,kind:'journal',deviceId,sequence:0,events:pending()}],remote.blocked);
+    const merge=()=>S.merge(remote.p,[...remote.docs,...replica,{schema:1,kind:'journal',deviceId,sequence:0,events:pending()}],remote.blocked);
     let merged=merge();await put(CACHE,merged.payload);
     // A grade can arrive while IndexedDB is committing; retain it in the view and outbox.
     capture();merged=merge();clock=Math.max(clock,merged.clock);apply(merged.payload,merged.deleted);
@@ -183,7 +211,7 @@
     if(lastConfig&&(lastConfig.token!==cfg.token||lastConfig.gistId!==cfg.gistId)){autoBlocked=false;nextRetryAt=0;rateUntil=0;failures=0;fileCache.clear();metadataCache=null;remoteWriteUntil=0;}
     lastConfig={token:cfg.token,gistId:cfg.gistId};
     clearTimeout(timer);timer=null;capture();
-    const until=waitForRequest(cfg,pendingCount()>0);
+    const until=waitForRequest(cfg);
     if(until>Date.now())return defer(until,manual);
     if(autoBlocked&&!manual)return false;
     if(document.visibilityState==='hidden'&&!manual)return false;
@@ -195,7 +223,7 @@
       return await navigator.locks.request('sien-gist-'+cfg.gistId,async()=>{
         if(getGistConfig()?.gistId!==cfg.gistId||getGistConfig()?.token!==cfg.token)return false;
         if(passive&&Date.now()<nextLiveAt)return false;
-        const until=waitForRequest(cfg,pendingCount()>0);
+        const until=waitForRequest(cfg);
         if(until>Date.now())return defer(until,manual);
         if(document.visibilityState==='hidden'&&!manual)return false;
         capture();await chain;
@@ -260,6 +288,7 @@
     while(activeSync||exitSync)await (activeSync||exitSync);
     const cfg=getGistConfig();
     if(cfg?.gistId&&cfg.gistId!==value.gistId||cfg?.username&&cfg.username.toLowerCase()!==value.username.toLowerCase())return null;
+    hostAccount=value;
     if(cfg?.token===value.token&&cfg.gistId===value.gistId)return false;
     saveGistConfig({...cfg,...value});return true;
   },setAppearance(value){
@@ -280,6 +309,8 @@
       }
       const local=S.merge(cached,[{schema:1,kind:'journal',deviceId:'local',sequence:0,events:pending()}]);clock=local.clock;apply(local.payload,local.deleted);ready=true;
       const config=getGistConfig();if(config?.gistId&&config.username){await loadFiles(config);const savedOrder=fileCache.get('sien-anki-order-v1.json');if(savedOrder)SienAnki.setImport(savedOrder.value);}
+      if(translationAccount()&&window.SienTranslationHost?.exchange)
+        window.dispatchEvent(new Event('sien-library-connected'));
       if(getGistConfig()?.token)await sync(false);
     }catch(e){error(e);}
   }};
@@ -288,18 +319,19 @@
   // At most four metadata checks/minute per visible view. Web Locks and the
   // existing shared pacing still prevent overlapping requests across tabs.
   setInterval(()=>{
-    if(!ready||activeSync||exitSync||timer||autoBlocked||document.visibilityState==='hidden'||navigator.onLine===false)return;
+    if(!ready||activeSync||exitSync||autoBlocked||document.visibilityState==='hidden'||navigator.onLine===false)return;
     const cfg=getGistConfig();if(!cfg?.token||!cfg.gistId)return;
-    if(Date.now()>=Math.max(nextLiveAt,waitForRequest(cfg,pendingCount()>0)))void sync(false,true);
+    if(Date.now()>=Math.max(nextLiveAt,waitForRequest(cfg)))void sync(false,true);
   },1000);
   function leave(){
     try{
       capture();clearTimeout(timer);timer=null;
       const cfg=getGistConfig();if(!cfg?.token||!cfg.gistId||!deviceId||autoBlocked)return;
-      rateUntil=Math.max(rateUntil,N.cooldown(localStorage,cfg.gistId).read()?.until||0);
+      if(window.SienTranslationHost?.exchange)void vaultReviews();
+      if(Date.now()<waitForRequest(cfg,true))return;
       // An in-flight normal save already owns this outbox. A second exit PATCH
       // caused 409s and consumed write quota. Keep the durable outbox on abort.
-      if(activeSync||isGistSyncing||exitSync||Date.now()<Math.max(rateUntil,nextRetryAt,N.pacing(localStorage,cfg.gistId).read().writeUntil)||!navigator.locks||navigator.onLine===false)return;
+      if(activeSync||isGistSyncing||exitSync||!navigator.locks||navigator.onLine===false)return;
       const files={};
       for(const event of pending()){
         const name=S.PREFIX+deviceId+'-exit-'+event.id+'.json';
@@ -313,7 +345,7 @@
       exitSync=navigator.locks.request('sien-gist-'+cfg.gistId,{ifAvailable:true},async lock=>{
         if(!lock||activeSync||isGistSyncing||Date.now()<Math.max(rateUntil,nextRetryAt,N.cooldown(localStorage,cfg.gistId).read()?.until||0,N.pacing(localStorage,cfg.gistId).read().writeUntil))return;
         lastExitPayload=body;N.pacing(localStorage,cfg.gistId).markWrite();metadataCache=null;
-        try{await N.request('https://api.github.com/gists/'+cfg.gistId,{method:'PATCH',headers:{...gistHeaders(cfg.token),'Content-Type':'application/json'},body,keepalive:true},'write',{discardResponse:true});}
+        try{await N.request('https://api.github.com/gists/'+cfg.gistId,{method:'PATCH',headers:{...gistHeaders(cfg.token),'Content-Type':'application/json'},body,keepalive:true},'write',{discardResponse:true,onResponse:r=>N.pacing(localStorage,cfg.gistId).deferWrite(N.writeWindow(r.headers))});}
         catch(e){lastExitPayload='';failed(e,false);}
       }).catch(()=>{lastExitPayload='';}).finally(()=>{exitSync=null;});
     }catch(e){console.warn('[동기화] 종료 시 미전송 기록은 다음 접속에서 다시 보냅니다.');}

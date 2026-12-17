@@ -66,7 +66,148 @@ export function studyDevice(storage) {
   return device;
 }
 
-export function createLibrary({ account, request, headers, storage, cooldown }) {
+// Reuse the owner's verified, non-extractable AES keys. Neither a key nor
+// a credential is written to the vault. Cold devices bootstrap via GitHub.
+export async function vaultReplica({ account, storage, exchange, keyStore }) {
+  const cfg = account();
+  check(cfg?.token && cfg.username && gistPattern.test(cfg.gistId));
+  const owner = cfg.username.toLowerCase(), gistId = cfg.gistId;
+  const scope = await hash('translation-library-v1/' + owner + '/' + gistId);
+  function connected() {
+    const active = account();
+    check(active?.token === cfg.token && active.gistId === gistId && active.username.toLowerCase() === owner &&
+      storage.getItem('sien-translation-owner-v1') === scope);
+  }
+  const keys = await keyStore.get('sien-vault-keys-v1:' + scope);
+  if (!keys?.size) return null;
+  connected();
+  const [tag, key] = keys.entries().next().value;
+  const send = async q => {
+    connected();
+    const result = await exchange({ ...q, owner, gistId });
+    connected();
+    return result;
+  };
+  const names = await send({ op: 'list' });
+  check(Array.isArray(names));
+  const previous = new Map();
+  return {
+    names, connected, vault: true,
+    async read(name) {
+      const content = await send({ op: 'read', name });
+      const blob = JSON.parse(content);
+      check(keys.has(blob.tag));
+      const value = await open(keys.get(blob.tag), scope + '/' + name, blob);
+      previous.set(name, content);
+      return value;
+    },
+    async write(name, device, value) {
+      const blob = await seal(key, scope + '/' + name, value);
+      return send({ op: 'put', name, device, previous: previous.get(name),
+        content: JSON.stringify({ ...blob, tag }) });
+    }
+  };
+}
+
+export async function syncVaultReviews(options, study, device, pending) {
+  const vault = await vaultReplica(options);
+  if (!vault) return null;
+  const docs = [];
+  for (const name of vault.names) {
+    if (!name.startsWith(study.PREFIX)) continue;
+    const doc = study.validateDoc(await vault.read(name));
+    check(doc.kind === 'journal' && name === study.PREFIX + doc.deviceId + '-' +
+      String(doc.sequence).padStart(5, '0') + '.json');
+    docs.push(doc);
+  }
+  const changes = study.append(docs, device, pending);
+  for (const [name, doc] of Object.entries(changes)) {
+    await vault.write(name, device, doc);
+    docs.push(doc);
+  }
+  vault.connected();
+  return docs;
+}
+
+export function createLibrary({ account, request, headers, storage, cooldown, keyStore, onWrite, writeAfter }) {
+  let savedKeys;
+  async function reconcile({ books, position, pairs, accept, receive, study }, device, sources, connected) {
+    const local = new Set(books.map(b => b.id));
+    const remote = new Set(), documents = [];
+    let latest, own;
+    for (const { names, read } of sources) {
+      for (const name of names) {
+        if (study && recordFile.test(name)) {
+          const page = await read(name);
+          check(name === recordName(page));
+          documents.push(page);
+          continue;
+        }
+        if (bookmark.test(name)) {
+          const point = await read(name);
+          check((point.id === 'sample' || idPattern.test(point.id)) && Number.isSafeInteger(point.at) && point.at >= 0 &&
+            Number.isSafeInteger(point.stamp) && point.stamp >= 0);
+          if (!latest || point.stamp > latest.stamp) latest = point;
+          if (name === 'position-' + device + '.json') own = point;
+          continue;
+        }
+        const match = /^book-([a-f0-9]{64})\.json$/.exec(name);
+        if (!match) continue;
+        const bookId = match[1];
+        if (!local.has(bookId) && !remote.has(bookId)) {
+          const content = await read(name);
+          check(Array.isArray(content) && content.length === 3 && await hash(JSON.stringify(content)) === bookId);
+          const [category, title, rows] = content;
+          check(typeof title === 'string' && typeof category === 'string' && Array.isArray(rows) && rows.length &&
+            rows.every(row => Array.isArray(row) && row.length === 2 && row.every(s => typeof s === 'string' && s.trim())));
+          connected();
+          await accept({ id: bookId, title, category }, rows);
+        }
+        remote.add(bookId);
+      }
+    }
+    connected();
+    // An encrypted page may arrive before its much larger book via Syncthing.
+    // Leave that page untouched and import it on the next pass.
+    const available = sources[0]?.vault ? documents.filter(p => p.book === 'sample' ||
+      local.has(p.book) || remote.has(p.book)) : documents;
+    const updates = study ? await study.merge(available, device) : [];
+    if (latest && (latest.id === 'sample' || remote.has(latest.id))) {
+      connected();
+      receive(latest);
+    }
+    const files = {};
+    for (const b of books) {
+      if (remote.has(b.id)) continue;
+      const content = [b.category, b.title, pairs(b)];
+      check(idPattern.test(b.id) && await hash(JSON.stringify(content)) === b.id);
+      const name = materialName(b.id);
+      files[name] = content;
+    }
+    for (const page of updates) {
+      check(page.device === device && recordFile.test(recordName(page)));
+      if (page.book !== 'sample' && !local.has(page.book) && !remote.has(page.book)) continue;
+      const name = recordName(page);
+      files[name] = page;
+    }
+    if (position && (position.id === 'sample' || local.has(position.id)) && (!latest || position.stamp > latest.stamp) &&
+        (!own || position.stamp > own.stamp)) {
+      const name = 'position-' + device + '.json';
+      files[name] = {
+        id: position.id, at: position.at, stamp: position.stamp,
+      };
+    }
+    return files;
+  }
+  async function local(options, exchange) {
+    const vault = await vaultReplica({ account, storage, exchange, keyStore });
+    if (!vault) return null;
+    const device = studyDevice(storage);
+    const changes = await reconcile(options, device, [vault], vault.connected);
+    for (const [name, value] of Object.entries(changes)) await vault.write(name, device, value);
+    return Object.keys(changes).length > 0;
+  }
+
   let connection, verifiedToken, catalog;
   const cache = new Map();
   async function sync({ books, position, pairs, accept, receive, study, fresh = false }) {
@@ -88,14 +229,17 @@ export function createLibrary({ account, request, headers, storage, cooldown }) 
     async function api(path, method = 'GET', body) {
       connected();
       const delay = gate.read();
-      if (delay) throw Object.assign(Error('요청 제한'), { retryAt: delay.until });
+      const until = writeAfter?.(cfg) || 0;
+      if (method === 'PATCH' && until > Date.now())
+        throw Object.assign(Error('GitHub 백업 대기'), { retryAt: until, deferred: true });
+      if (delay && !(method === 'GET' && delay.rate?.resource === 'gist_update' && delay.rate.kind === 'primary')) throw Object.assign(Error('요청 제한'), { retryAt: delay.until });
       try {
         const options = { method, cache: 'no-store', redirect: 'error', headers: headers(cfg.token) };
         if (body) {
           options.headers['Content-Type'] = 'application/json';
           options.body = JSON.stringify(body);
         }
-        const result = await request(API + path, options, method === 'GET' ? 'metadata' : 'write');
+        const result = await request(API + path, options, method === 'GET' ? 'metadata' : 'write', method === 'GET' ? {} : { onResponse: onWrite });
         connected();
         return result;
       } catch (err) {
@@ -154,7 +298,7 @@ export function createLibrary({ account, request, headers, storage, cooldown }) 
     if (!catalog || fresh || !catalog.libraries.length) catalog = await discover();
     if (!catalog.libraries.length && !books.length && !study?.hasData) return;
     storage.setItem(binding, scope);
-    const device = studyDevice(storage), documents = [];
+    const device = studyDevice(storage);
     // Secret Gists are readable by URL. Keep random keys and ciphertext at
     // unrelated addresses. Discover both from the authenticated owner's list.
     if (!catalog.keys.length) {
@@ -174,9 +318,17 @@ export function createLibrary({ account, request, headers, storage, cooldown }) 
       const { key, tag } = cache.get(id);
       keys.set(tag, key);
     }
-    const local = new Set(books.map(b => b.id));
-    const remote = new Set();
-    let destination, encryption, latest, own;
+    if (keyStore && catalog.keys.length) {
+      const keyId = 'sien-vault-keys-v1:' + scope;
+      if (savedKeys !== scope + catalog.keys.join()) {
+        connected();
+        try {
+          if (await keyStore.set(keyId, keys)) savedKeys = scope + catalog.keys.join();
+        } catch { /* Some webviews cannot store CryptoKey. Keep cloud sync. */ }
+      }
+    }
+    const sources = [];
+    let destination, encryption;
     // If two devices initialized at once, read the union of both libraries.
     for (const id of catalog.libraries) {
       const g = await get(id);
@@ -184,68 +336,16 @@ export function createLibrary({ account, request, headers, storage, cooldown }) 
       check(header.v === 1 && keys.has(header.tag) && !g.files[keyName]);
       const key = keys.get(header.tag);
       if (!destination) { destination = id; encryption = key; }
-      for (const name of Object.keys(g.files)) {
-        if (study && recordFile.test(name)) {
-          const page = await open(key, name, await file(g, name));
-          check(name === recordName(page));
-          documents.push(page);
-          continue;
-        }
-        if (bookmark.test(name)) {
-          const point = await open(key, name, await file(g, name));
-          check((point.id === 'sample' || idPattern.test(point.id)) && Number.isSafeInteger(point.at) && point.at >= 0 &&
-            Number.isSafeInteger(point.stamp) && point.stamp >= 0);
-          if (!latest || point.stamp > latest.stamp) latest = point;
-          if (name === 'position-' + device + '.json') own = point;
-          continue;
-        }
-        const match = /^book-([a-f0-9]{64})\.json$/.exec(name);
-        if (!match) continue;
-        const bookId = match[1];
-        if (!local.has(bookId) && !remote.has(bookId)) {
-          const content = await open(key, name, await file(g, name));
-          check(Array.isArray(content) && content.length === 3 && await hash(JSON.stringify(content)) === bookId);
-          const [category, title, rows] = content;
-          check(typeof title === 'string' && typeof category === 'string' && Array.isArray(rows) && rows.length &&
-            rows.every(row => Array.isArray(row) && row.length === 2 && row.every(s => typeof s === 'string' && s.trim())));
-          connected();
-          await accept({ id: bookId, title, category }, rows);
-        }
-        remote.add(bookId);
-      }
+      sources.push({ names: Object.keys(g.files), read: async name => open(key, name, await file(g, name)) });
     }
-    connected();
-    const updates = study ? await study.merge(documents, device) : [];
-    if (latest && (latest.id === 'sample' || remote.has(latest.id))) {
-      connected();
-      receive(latest);
-    }
+    const changes = await reconcile({ books, position, pairs, accept, receive, study }, device, sources, connected);
     const files = {};
     if (!destination) {
       const [tag, key] = keys.entries().next().value;
       encryption = key;
       files[libraryName] = wrap({ v: 1, tag });
     }
-    for (const b of books) {
-      if (remote.has(b.id)) continue;
-      const content = [b.category, b.title, pairs(b)];
-      check(idPattern.test(b.id) && await hash(JSON.stringify(content)) === b.id);
-      const name = materialName(b.id);
-      files[name] = wrap(await seal(encryption, name, content));
-    }
-    for (const page of updates) {
-      check(page.device === device && recordFile.test(recordName(page)));
-      if (page.book !== 'sample' && !local.has(page.book) && !remote.has(page.book)) continue;
-      const name = recordName(page);
-      files[name] = wrap(await seal(encryption, name, page));
-    }
-    if (position && (position.id === 'sample' || local.has(position.id)) && (!latest || position.stamp > latest.stamp) &&
-        (!own || position.stamp > own.stamp)) {
-      const name = 'position-' + device + '.json';
-      files[name] = wrap(await seal(encryption, name, {
-        id: position.id, at: position.at, stamp: position.stamp,
-      }));
-    }
+    for (const [name, value] of Object.entries(changes)) files[name] = wrap(await seal(encryption, name, value));
     if (!Object.keys(files).length) return;
     try {
       const g = destination
@@ -263,5 +363,5 @@ export function createLibrary({ account, request, headers, storage, cooldown }) 
       throw err;
     }
   }
-  return { sync };
+  return { sync, local };
 }

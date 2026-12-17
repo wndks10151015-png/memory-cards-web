@@ -75,6 +75,16 @@
     const waits=[2000,5000,15000,60000,180000,300000];
     return Math.max(error.retryAt?error.retryAt-now:0,error.code==='RATE_LIMIT'?Math.min(900000,60000*2**Math.min(Math.max(attempt-1,0),4)):0,waits[Math.min(Math.max(attempt-1,0),waits.length-1)]);
   }
+  // The Gist update bucket is shared across all Gists and devices. Reserve
+  // headroom for native publication, other devices and unrelated clients.
+  function writeWindow(headers,now=Date.now()){
+    if(headers?.get?.('x-ratelimit-resource')!=='gist_update')return 0;
+    const left=Number(headers.get('x-ratelimit-remaining')),limit=Number(headers.get('x-ratelimit-limit'));
+    const ms=Number(headers.get('x-ratelimit-reset'))*1000-(Date.parse(headers.get('date'))||now);
+    if(!Number.isFinite(left)||!(ms>0&&ms<=3700000&&limit>0))return 0;
+    const available=left-Math.ceil(limit*.1);
+    return now+Math.ceil(available<=0?ms:Math.min(ms,ms*9/available))+1000;
+  }
   function pacing(storage,id){
     const key='sien-github-pacing-v1:'+id;
     const read=()=>{try{const v=JSON.parse(storage.getItem(key)||'{}');return {readUntil:Number(v.readUntil)||0,writeUntil:Number(v.writeUntil)||0};}catch{return {readUntil:0,writeUntil:0};}};
@@ -94,5 +104,5 @@
     const read=()=>{try{const list=JSON.parse(storage.getItem(KEY)||'[]');return Array.isArray(list)?list.slice(-30).map(clean):[];}catch{return[];}};
     return {read,add(entry){const list=[...read(),clean(entry)].slice(-30);try{storage.setItem(KEY,JSON.stringify(list));}catch{}return list;},text(){return JSON.stringify({version:VERSION,events:read()},null,2);}};
   }
-  return {VERSION,LABELS,Failure,request,delay,diagnostics,waitMessage,cooldown,pacing};
+  return {VERSION,LABELS,Failure,request,delay,diagnostics,waitMessage,cooldown,pacing,writeWindow};
 });

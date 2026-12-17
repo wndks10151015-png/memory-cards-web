@@ -1,10 +1,19 @@
 (() => {
   if(new URLSearchParams(location.search).get('embedded')!=='obsidian'||window.parent===window)return;
   document.documentElement.classList.add('sien-embedded');
-  const saves=new Map();
+  const saves=new Map(),exchanges=new Map();
   function connectNotes(event,data){
     if(data.translationNotes!==connectionRequest||!['app://obsidian.md','capacitor://localhost','http://localhost','https://localhost'].includes(event.origin))return;
     window.SienTranslationHost={
+      exchange:data.vaultExchange===1?query=>new Promise((resolve,reject)=>{
+        const requestId=crypto.randomUUID();
+        const timer=setTimeout(()=>{exchanges.delete(requestId);reject(Error('볼트 응답 지연'));},30000);
+        exchanges.set(requestId,d=>{
+          clearTimeout(timer);
+          if(d.ok)resolve(d.value);else reject(Error('볼트 기록을 확인하지 못했습니다.'));
+        });
+        parent.postMessage({type:'sien-vault-exchange',session:connectionRequest,requestId,query},event.origin);
+      }):null,
       dictionary:data.translationDictionary===true,
       checkTitles(items){
         parent.postMessage({type:'sien-check-translation-titles',session:connectionRequest,items},event.origin);
@@ -97,6 +106,11 @@
       const c=cur();if(c)decorate($('cFront'),c,'f');return;
     }
     if(!host||event.origin!==host.origin)return;
+    if(d?.type==='sien-vault-result'&&d.session===connectionRequest){
+      const done=exchanges.get(d.requestId);
+      if(done){exchanges.delete(d.requestId);done(d);}
+      return;
+    }
     if(d?.type==='sien-translation-result'&&d.session===connectionRequest){
       const done=saves.get(d.requestId);
       if(done){saves.delete(d.requestId);done(d)}
