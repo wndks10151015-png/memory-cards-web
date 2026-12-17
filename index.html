@@ -7166,22 +7166,21 @@ function pruneSolvedFromQueues(){   // 다른 기기에서 오늘 이미 푼 카
   saveSessionsSoon();
 }
 
-/* 저장 표시 — 평상시 무표시, 이상 시에만 */
+/* 복습 화면과 홈은 같은 학습 기록의 저장 상태를 표시합니다. */
 function updateSaveUI(){
-  const stale = dirty && (Date.now()-lastPushAt>STALE_MS);
-  document.getElementById('saveBadge').classList.toggle('show', !!stale);
-  if(typeof renderFoot==='function') renderFoot();   // 홈 바닥줄 「미저장분 있음」도 같이 — 아래 주석
+  const status=window.SienApp?.saveStatus?.()??'saved';
+  document.getElementById('saveBadge')?.classList.toggle('show',status==='unsaved');
+  renderFoot(status);
 }
-/* 홈 바닥줄. 🔴 renderHome 때만 그리면 push가 끝나 dirty가 꺼져도 글자가 남는다 — 동하 09-05 PC 실기
-   「수동 저장 눌러도 미저장이 계속 떠」(저장은 data 브랜치에 정상으로 올라가 있었다 · 표시만 낡았다).
-   그래서 setDirty → updateSaveUI 경로에서도 다시 그린다. 기준은 dirty가 아니라 hasPending()(남은 파일이 있는가). */
-function renderFoot(){
-  const f=document.getElementById('hFoot'); if(!f||!DATA.length) return;
-  const fp=document.getElementById('hFootP'); if(fp) setTimeout(()=>{ fp.innerHTML=f.innerHTML; },0);
-  f.innerHTML=`카드 ${DATA.length.toLocaleString()}장 · 리뷰 로그 ${state.log.length.toLocaleString()}건`
-    /* 🔴 「미저장분 있음」은 오류가 아니라 **5분 배치를 기다리는 중**인 경우가 대부분이다(동하 09-16 「왜 계속 뜨는 거」 · data 브랜치엔 전부 올라가 있었다) —
-       복귀마다 세션을 다시 채워 세션 파일이 바뀜으로 찍히니 홈에 있는 시간 대부분 켜진다. 평소엔 회색 「저장 대기」, 빨강은 상단 배지와 같은 기준(10분 넘게 못 올림)일 때만. */
-    +`${hasPending()?(Date.now()-lastPushAt>STALE_MS?' · <b style="color:var(--hard)">미저장분 있음</b>':' · <span style="opacity:.55">저장 대기</span>'):''}`;
+function renderFoot(status=window.SienApp?.saveStatus?.()??'saved'){
+  const label=status==='unsaved'?'미저장분 있음':status==='pending'?'저장 대기':status==='unknown'?'저장 상태 확인 필요':'';
+  const style=status==='unsaved'?'color:var(--hard);font-weight:700':'opacity:.65';
+  const counts=DATA.length?`카드 ${DATA.length.toLocaleString()}장 · 리뷰 로그 ${state.log.length.toLocaleString()}건`:'';
+  const html=counts+(label?`${counts?' · ':''}<span style="white-space:nowrap;${style}">${label}</span>`:'');
+  for(const id of ['hFoot','hFootP']){
+    const foot=document.getElementById(id);
+    if(foot)foot.innerHTML=html;
+  }
 }
 /* 🔴 띠는 자리 하나를 여럿이 쓴다 — **종류(kind)를 달고, 지울 때는 제 종류만 지운다**(리뷰 09-25 L0-3 · L6-6).
    예전엔 push 성공마다 무조건 지워서 부팅 경고(「지난 기록을 다 못 받았어요」 — 그동안 자동 충전은 멈춰 있다)까지 첫 저장에 사라졌고,
@@ -18501,7 +18500,7 @@ function setSyncStatusUI(status, err){
   const stateBadge = $('gistSyncStateBadge');
   const cfg = getGistConfig();
   if(window.SienTranslationHost?.cards){
-    const text=status==='synced'?'볼트 저장 완료':status==='syncing'?'볼트 확인 중':'기기 저장 · 볼트 대기';
+    const text=status==='synced'?'볼트 저장 완료':status==='syncing'?'볼트 확인 중':status==='error'?'저장 상태 확인 필요':'기기 저장 · 볼트 대기';
     if(badgeLabel)badgeLabel.textContent=text;
     if(statusBadge)statusBadge.textContent='Syncthing';
     if(stateBadge)stateBadge.textContent=text;
@@ -18774,7 +18773,7 @@ setTimeout(safeHideLoading, 1500);
 <script src="sien-learning.js?v=20261021-22"></script>
 <script src="sien-keys.js?v=20261021-22"></script>
 <script src="sien-pokes.js?v=20261021-22"></script>
-<script src="sien-network.js?v=20261217-8"></script>
+<script src="sien-network.js?v=20261217-13"></script>
 <script src="sien-anki-ui.js?v=20261217-12"></script>
 <script src="sien-anki-options.js?v=20261021-22"></script>
 <script src="sien-sessions.js?v=20261021-22"></script>
@@ -18792,7 +18791,7 @@ window.addEventListener('sien-library-connected', async () => {
   } catch { /* Opening the practice menu will retry. */ }
 });
 </script>
-<script src="sien-app.js?v=20261217-11"></script>
+<script src="sien-app.js?v=20261217-13"></script>
 <script src="sien-embed.js?v=20261217-12"></script>
 </body>
 </html>

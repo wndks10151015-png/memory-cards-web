@@ -11,6 +11,9 @@
   const copy=x=>JSON.parse(JSON.stringify(x));
   const empty=()=>({version:1,cards:[],decks:[],state:{cards:{},log:[]}});
   const N=SienNetwork,diagnostics=N.diagnostics(localStorage);
+  const indicator=N.saveIndicator(localStorage,PENDING,STALE_MS);
+  let captureFailed=false;
+  const saveStatus=()=>captureFailed?'unsaved':indicator.status();
   let failures=0,nextRetryAt=0,rateUntil=0,autoBlocked=false,lastExitPayload='',lastConfig=null,exitSync=null,metadataCache=null,remoteWriteUntil=0;
   const htmlText=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
   const LIVE_INTERVAL=15000;let nextLiveAt=0;
@@ -51,10 +54,19 @@
     if(!ready||applying)return;
     const now=payload(),change=baseline&&S.delta(baseline,now);
     if(change?.removedLogs){change.removedLogs=change.removedLogs.filter(k=>explicitUndo.has(k));if(!change.removedLogs.length)delete change.removedLogs;}
-    if(!change||!Object.keys(change).length){baseline=now;return;}
+    if(!change||!Object.keys(change).length){
+      baseline=now;
+      if(captureFailed){captureFailed=false;updateSaveUI();}
+      return;
+    }
     const e={id:crypto.randomUUID(),at:Math.max(Date.now(),clock+1),change};
     // Synchronous outbox before acknowledging the local mutation. Card caches live in IDB.
-    try{localStorage.setItem(PENDING+e.id,JSON.stringify(e));}catch{throw new Error('학습 기록을 기기에 저장하지 못했습니다. 이 창을 닫지 말고 저장 공간을 확보해 주세요.');}
+    try{localStorage.setItem(PENDING+e.id,JSON.stringify(e));}catch{
+      captureFailed=true;updateSaveUI();
+      throw new Error('학습 기록을 기기에 저장하지 못했습니다. 이 창을 닫지 말고 저장 공간을 확보해 주세요.');
+    }
+    captureFailed=false;updateSaveUI();
+    if(vaultHost())setSyncStatusUI('pending');
     if(change.learning)now.learning=SienSessions.commit(now.learning,change.learning,e);
     for(const k of change.removedLogs||[])explicitUndo.delete(k);
     clock=e.at;baseline=now;scheduleGistAutoSync();queueReplica();
@@ -214,6 +226,7 @@
   async function syncCards(manual){
     if(!ready)return false;
     clearTimeout(timer);timer=null;
+    let sent=[];
     try{
       if(window.sienAccountMismatch)throw Error('학습 계정이 달라 동기화를 보류했습니다.');
       capture();await chain;
@@ -224,7 +237,8 @@
         deviceId=await idbGet('sien-device-v1')||'';
         if(deviceId&&!window.SienTranslationHost.localOnly)legacy=(await vaultReviews()).flatMap(d=>d.events);
       }
-      const sent=pending(),events=[...legacy,...sent];
+      sent=pending();
+      const events=[...legacy,...sent];
       const packet=await vaultHost()({revision:vaultRevision,events});
       const ack=new Set(packet.ack);
       if(!packet.revision||sent.some(e=>!ack.has(e.id)))throw Error('볼트에서 전송 기록을 확인하고 있습니다.');
@@ -247,6 +261,7 @@
       if(manual)toast('볼트에서 학습 기록을 확인했습니다.');
       return true;
     }catch(e){
+      indicator.failed(sent);updateSaveUI();
       vaultRetry=Date.now()+8000;setSyncStatusUI('pending');
       if(manual||!vaultRevision)showBanner(htmlText(e.message||'기기에 저장됨 · 볼트 연결 대기'),false,'gist');
       return false;
@@ -272,6 +287,7 @@
     if(navigator.onLine===false){nextRetryAt=Date.now()+30000;return defer(nextRetryAt,manual);}
     if(manual)autoBlocked=false;
     if(isGistSyncing)return false;isGistSyncing=true;setSyncStatusUI('syncing');
+    let sent=[];
     try{
       if(!navigator.locks)throw new Error('이 브라우저는 안전한 다중 탭 저장을 지원하지 않습니다. 최신 Chrome 또는 Edge로 열어 주세요.');
       return await navigator.locks.request('sien-gist-'+cfg.gistId,async()=>{
@@ -295,6 +311,7 @@
         if(Object.keys(files).length){
           const until=Math.max(N.pacing(localStorage,cfg.gistId).read().writeUntil,remoteWriteUntil);
           if(until>Date.now()){await receiveView(remote);N.pacing(localStorage,cfg.gistId).deferWrite(until);return defer(until,manual);}
+          sent=outbox;
           remote=await read(await api(cfg,'PATCH',files));
           const stored=new Set(remote.docs.filter(d=>d.kind==='journal').flatMap(d=>d.events.map(e=>e.id)));
           if(outbox.some(e=>!stored.has(e.id)))throw new N.Failure('UNCONFIRMED','verify',{retryable:true});
@@ -307,7 +324,7 @@
         failures=0;nextRetryAt=0;rateUntil=0;autoBlocked=false;hideBanner('gist');
         if(manual)toast('동기화가 완료되었습니다');if(pending().length)scheduleGistAutoSync();return true;
       });
-    }catch(e){failed(e,manual);return false;}finally{isGistSyncing=false;lastGistPullTime=Date.now();}
+    }catch(e){indicator.failed(sent);updateSaveUI();failed(e,manual);return false;}finally{isGistSyncing=false;lastGistPullTime=Date.now();}
   }
   // The fork uses Gist journals only. Old repository settings must not reactivate
   // the upstream ten-minute snapshot writer or a second persistence pipeline.
@@ -341,7 +358,7 @@
   const originalDelete=deleteCard;deleteCard=function(id){const r=originalDelete(id);try{capture();}catch(e){error(e);}return r;};
   const originalDecks=saveUserDecks;saveUserDecks=function(...args){const r=originalDecks(...args);queueMicrotask(()=>{try{capture();}catch(e){error(e);}});return r;};
   const originalSave=$('btnDoSaveCard')?.onclick;if(originalSave)$('btnDoSaveCard').onclick=function(...args){const r=originalSave.apply(this,args);try{capture();}catch(e){error(e);}return r;};
-  window.SienApp={capture,sync,translationAccount,async setHostConnection(value){
+  window.SienApp={capture,sync,saveStatus,translationAccount,async setHostConnection(value){
     // An old in-flight response must finish before it can save its old token.
     while(activeSync||exitSync)await (activeSync||exitSync);
     const cfg=getGistConfig();
@@ -375,6 +392,7 @@
       if(vaultHost()||getGistConfig()?.token)await sync(false);
     }catch(e){error(e);}
   }};
+  window.addEventListener('storage',e=>{if(e.key===null||e.key.startsWith(PENDING))updateSaveUI();});
   window.addEventListener('online',()=>{nextRetryAt=0;scheduleGistAutoSync(0);});
   // A web-only viewer receives edits without a grade, tab switch or Obsidian.
   // At most four metadata checks/minute per visible view. Web Locks and the

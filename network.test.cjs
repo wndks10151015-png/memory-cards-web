@@ -1,4 +1,40 @@
 const {test}=require('node:test'),assert=require('node:assert/strict'),N=require('./sien-network');
+function outbox(){
+ const data=new Map([['cards_dirty_v1','1'],['cards_dirty_logs_v1','week']]);
+ const storage={get length(){return data.size;},key:i=>Array.from(data.keys())[i],getItem:k=>data.get(k)??null};
+ const monitor=N.saveIndicator(storage,'event:',600000);
+ return {monitor,put:(id,at)=>data.set('event:'+id,JSON.stringify({id,at})),ack:id=>data.delete('event:'+id)};
+}
+test('idle time and old session/log flags never mark an empty journal unsaved',()=>{
+ const {monitor,put,ack}=outbox();
+ assert.equal(monitor.status(now),'saved');
+ monitor.failed([]);assert.equal(monitor.status(now+3600000),'saved');
+ put('x',now+3600000);
+ assert.equal(monitor.status(now+3600001),'pending');
+ assert.equal(monitor.status(now+4200001),'unsaved');
+ ack('x');assert.equal(monitor.status(now+4200002),'saved');
+});
+test('a failed write warns only for records still awaiting confirmation',()=>{
+ const {monitor,put,ack}=outbox();
+ put('a',now);monitor.failed([{id:'a'}]);
+ assert.equal(monitor.status(now+1000),'unsaved');
+ put('b',now+1001);ack('a');
+ assert.equal(monitor.status(now+1002),'pending');
+ monitor.failed([{id:'a'}]);assert.equal(monitor.status(now+1003),'pending');
+ ack('b');assert.equal(monitor.status(now+1004),'saved');
+});
+test('reopening retains overdue warnings, while migration and clock skew use local time',()=>{
+ const {monitor,put,ack}=outbox();
+ put('old',now-650000);
+ assert.equal(monitor.status(now),'unsaved');ack('old');
+ put('migration-1',1);put('skew',now+990000);
+ assert.equal(monitor.status(now),'pending');
+ assert.equal(monitor.status(now+600001),'unsaved');
+});
+test('unavailable storage cannot be reported as a successful save',()=>{
+ const monitor=N.saveIndicator({get length(){throw Error('denied');}},'event:',600000);
+ assert.equal(monitor.status(now),'unknown');
+});
 const req=(status,body='{}',headers={},stage='write')=>N.request('https://example.invalid',{},stage,{fetcher:async()=>new Response(body,{status,headers})});
 test('409 is retriable with a controlled message',async()=>{await assert.rejects(req(409,'{"message":"private-content"}'),e=>e.status===409&&e.retryable&&e.stage==='write'&&!e.message.includes('private-content'));});
 test('server and transport failures retry; auth and data fail visibly',async()=>{for(const s of [408,425,500,502,503])await assert.rejects(req(s),e=>e.retryable);for(const s of [401,403,404,422])await assert.rejects(req(s),e=>!e.retryable);await assert.rejects(req(404,'{}',{},'file'),e=>e.retryable);await assert.rejects(req(200,'invalid'),e=>e.code==='DATA'&&!e.retryable);});

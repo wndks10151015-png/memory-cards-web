@@ -104,5 +104,36 @@
     const read=()=>{try{const list=JSON.parse(storage.getItem(KEY)||'[]');return Array.isArray(list)?list.slice(-30).map(clean):[];}catch{return[];}};
     return {read,add(entry){const list=[...read(),clean(entry)].slice(-30);try{storage.setItem(KEY,JSON.stringify(list));}catch{}return list;},text(){return JSON.stringify({version:VERSION,events:read()},null,2);}};
   }
-  return {VERSION,LABELS,Failure,request,delay,diagnostics,waitMessage,cooldown,pacing,writeWindow};
+  // Both transports acknowledge individual journal records. Only a key that
+  // still exists can warn, even when a late failure arrives from another tab.
+  function saveIndicator(storage,prefix,staleMs){
+    const deadlines=new Map();
+    function failed(events){
+      for(const e of events)deadlines.set(prefix+e.id,0);
+    }
+    function status(now=Date.now()){
+      const active=new Set();
+      let overdue=false;
+      try{
+        for(let i=0;i<storage.length;i++){
+          const key=storage.key(i);
+          if(!key?.startsWith(prefix))continue;
+          if(!deadlines.has(key)){
+            const raw=storage.getItem(key);
+            if(raw===null)continue;
+            const {at}=JSON.parse(raw);
+            // Migration events use logical time 1; peer clocks may run ahead.
+            const start=Number.isFinite(at)&&at>1?Math.min(at,now):now;
+            deadlines.set(key,start+staleMs);
+          }
+          active.add(key);
+          if(now>=deadlines.get(key))overdue=true;
+        }
+      }catch{return 'unknown';}
+      for(const key of deadlines.keys())if(!active.has(key))deadlines.delete(key);
+      return overdue?'unsaved':active.size?'pending':'saved';
+    }
+    return {failed,status};
+  }
+  return {VERSION,LABELS,Failure,request,delay,diagnostics,waitMessage,cooldown,pacing,writeWindow,saveIndicator};
 });
