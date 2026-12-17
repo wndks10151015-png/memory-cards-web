@@ -16,8 +16,10 @@ import {
 // Loaded once by the existing study menu. Documents and drafts stay out of the card sync payload.
 const host = document.getElementById('translationRoot');
 const root = host.attachShadow({ mode: 'open' });
-root.innerHTML = `<link rel="stylesheet" href="./sien-translation.css?v=20261216-7">
-<main>
+// A shadow-root stylesheet does not block paint. Keep the host's loading
+// message in place until both the sheet and the restored exercise are ready.
+root.innerHTML = `<slot></slot>
+<main hidden>
  <header class="row">
   <div class="title"><button id="home" class="ghost" aria-label="홈으로"><i data-i="left"></i></button><h1 id="heading">번역 연습</h1></div>
   <div class="align">
@@ -66,6 +68,14 @@ root.innerHTML = `<link rel="stylesheet" href="./sien-translation.css?v=20261216
  </div>
 </dialog>
 `;
+const stylesReady = new Promise((resolve) => {
+  const sheet = document.createElement('link');
+  sheet.rel = 'stylesheet';
+  sheet.href = './sien-translation.css?v=20261216-7';
+  sheet.onload = () => resolve(true);
+  sheet.onerror = () => resolve(false);
+  root.prepend(sheet);
+});
 root.addEventListener('keydown', (e) => {
   if (e.key !== 'Escape' || root.querySelector('dialog[open]')) e.stopPropagation();
 });
@@ -959,11 +969,14 @@ async function register() {
   Object.assign(data, resolveMeta(data));
   if (!data.pub && samples[data.i][1].includes(data.learn)) data.pub = data.learn;
   if (!data.mine && state.rows[data.i].draft.includes(data.learn)) data.mine = data.learn;
-  const autoLemma = !id && !e.customTitle && e.jp === e.word && !same.length;
-  if (!(await writeEntry(data, { autoLemma, autoReading: !e.reading?.trim() }))) return;
+  const autoLemma = !id && !e.customTitle && e.jp === e.word;
+  if (!(await writeEntry(data, {
+    autoLemma, onlyStem: same.length > 0, autoReading: !e.reading?.trim(), autoPart: e.part === undefined,
+  }))) return;
   const meta = resolveMeta(data);
   const touched = [];
-  for (const other of same) {
+  // A homographic noun can already have its own notes and examples.
+  for (const other of data.word === e.word ? same : []) {
     if (other.reading !== meta.reading || other.part !== meta.part || other.level !== meta.level) {
       Object.assign(other, meta);
       touched.push(other.i);
@@ -1381,7 +1394,10 @@ async function writeEntry(entry, options = {}) {
       fileWarning = '추가 기록은 표현 사전에 저장했습니다. 이 기기의 일본어 학습 플러그인을 업데이트한 뒤 노트에 다시 저장해 주세요.';
     if (options.autoLemma && result.lemma && validName(result.lemma)) {
       entry.word = result.lemma;
-      if (options.autoReading) entry.reading = hints(entry.word).reading;
+      const inferred = hints(entry.word);
+      if (options.autoReading) entry.reading = inferred.reading;
+      if (options.autoPart) entry.part = inferred.part;
+      if (!entry.keepLevel) entry.level = inferred.level;
     }
     const added = applyDictionaryResult(entry, result);
     let missing = '';
@@ -1562,6 +1578,16 @@ async function syncLibrary() {
   }
 }
 const ready = boot();
+Promise.all([stylesReady, ready]).then(([styled]) => {
+  if (!styled) {
+    host.textContent = '번역 화면 스타일을 불러오지 못했습니다. 새로고침 후 다시 시도해 주세요.';
+    return;
+  }
+  root.querySelector('slot').remove();
+  root.querySelector('main').hidden = false;
+}, () => {
+  host.textContent = '번역 화면을 열 수 없습니다. 새로고침 후 다시 시도해 주세요.';
+});
 let checkedTitles = false;
 async function checkLegacyTitles() {
   await ready;
