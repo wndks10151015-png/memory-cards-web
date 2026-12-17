@@ -1,5 +1,6 @@
 import { folder, writeExpression } from './sien-translation-vault.js?v=20261216-6';
 import { installSuggestions } from './sien-translation-suggestions.js?v=20261216-7';
+import { createMeaningResolver, loadKorean } from './sien-translation-korean.js?v=20261217-3';
 import { openProgress } from './sien-translation-progress.js?v=20261216-2';
 import { createLibrary, studyDevice } from './sien-translation-library.js?v=20261216-6';
 import { captureSentence, choices, chooseVersion, collectPages, materialize, mergeRecords } from './sien-translation-records.js?v=20261216-6';
@@ -10,10 +11,9 @@ import {
   parseBook,
   sourceFrom,
   sourceList,
-  selectedMeaning,
   utf8,
   exampleId,
-} from './sien-translation-notes.js?v=20261217-2';
+} from './sien-translation-notes.js?v=20261217-3';
 // Loaded once by the existing study menu. Documents and drafts stay out of the card sync payload.
 const host = document.getElementById('translationRoot');
 const root = host.attachShadow({ mode: 'open' });
@@ -767,18 +767,54 @@ function resolveMeta(f) {
     ),
   };
 }
+let selectedMeaning = createMeaningResolver(null);
+let koreanStatus = 'idle';
+const typedMeaning = new WeakSet(), autoMeaning = new WeakSet();
+function useSelection(f) {
+  autoMeaning.add(f);
+  typedMeaning.delete(f);
+  f.learn = selectedMeaning(f, f.keep, values(state.index));
+}
+function followsSelection(f) {
+  return !typedMeaning.has(f) && (!f.learn || autoMeaning.has(f) ||
+    f.learn === selectedMeaning(f, f.keep, values(state.index)));
+}
+function needsAnalysis(f) {
+  return autoMeaning.has(f) && f.jp.trim() && /[가-힣]/.test(f[f.keep]);
+}
+async function prepareKorean() {
+  if (koreanStatus === 'loading' || koreanStatus === 'ready') return;
+  koreanStatus = 'loading';
+  let timer;
+  try {
+    selectedMeaning = await Promise.race([
+      loadKorean(),
+      new Promise((_, reject) => { timer = setTimeout(reject, 12000); }),
+    ]);
+    koreanStatus = 'ready';
+  } catch {
+    koreanStatus = 'failed';
+  } finally { clearTimeout(timer); }
+  // Only update the form still on screen. A late asset must not overwrite
+  // an IME composition, a typed meaning or an existing dictionary record.
+  if (!inDictionary && $('learn') && needsAnalysis(row().form)) {
+    const f = row().form;
+    useSelection(f);
+    $('learn').value = f.learn;
+    refresh();
+  }
+}
 function pickTranslation(key, val, offset = -1, skip = -1, choose = false) {
   const f = row().form;
-  const lines = values(state.index);
-  const auto = choose || !f.learn || f.learn === selectedMeaning(f, f.keep, lines);
+  const auto = choose || followsSelection(f);
   f[key] = val;
   f.offsets[names.indexOf(key)] = offset;
   if (val.trim()) {
     f.keep = key;
-    if (auto) f.learn = selectedMeaning(f, key, lines);
+    if (auto) useSelection(f);
   } else if (f.keep === key) {
     f.keep = key === 'pub' ? 'mine' : 'pub';
-    if (auto) f.learn = selectedMeaning(f, f.keep, lines);
+    if (auto) useSelection(f);
   }
   $(key).value = val;
   $('learn').value = f.learn;
@@ -797,15 +833,17 @@ function updateField(j, value, offset = -1, skip = -1) {
     return;
   }
   const previous = f.jp;
-  const lines = values(state.index);
-  const auto = f.learn === selectedMeaning(f, f.keep, lines);
+  const auto = followsSelection(f);
   if (!f.word || f.word === previous) {
     f.word = value;
     delete f.customTitle;
   }
   f.jp = value;
   f.offsets[0] = offset;
-  if (auto) $('learn').value = f.learn = selectedMeaning(f, f.keep, lines);
+  if (auto && f[f.keep]) {
+    useSelection(f);
+    $('learn').value = f.learn;
+  }
   if (previous !== value) {
     delete f.part;
     delete f.level;
@@ -831,6 +869,7 @@ function termOptions(id) {
 function composer() {
   closeSuggestions();
   const f = row().form;
+  if (autoMeaning.has(f)) useSelection(f);
   $('composer').innerHTML =
     '<form id="entry" autocomplete="off">' +
     '<div class="row simpleTitle"><h2>' +
@@ -865,7 +904,11 @@ function composer() {
   showAutoHints();
   setMeta();
   names.forEach((key, j) => ($(key).oninput = () => updateField(j, $(key).value)));
+  $('learn').oncompositionstart = () => { typedMeaning.add(f); autoMeaning.delete(f); };
   $('learn').oninput = () => {
+    autoMeaning.delete(f);
+    if ($('learn').value) typedMeaning.add(f);
+    else typedMeaning.delete(f);
     f.learn = $('learn').value;
     const t = f.learn.trim(),
       texts = values(state.index);
@@ -941,6 +984,7 @@ function candidate() {
   if (!e.jp) info = '원문과 번역에서 표현을 드래그하거나 직접 입력하세요.';
   else if (!validName(e.word)) error = '메모 및 속성에서 노트 이름을 바꿔 주세요.';
   else if (!e.learn) info = '저장할 뜻을 선택하거나 입력하세요.';
+  else if (needsAnalysis(f) && koreanStatus === 'loading') info = '한국어 기본형을 확인하고 있습니다.';
   else if (duplicate) error = '이미 저장한 표현입니다. 아래 목록에서 수정할 수 있습니다.';
   return { e, same, error, info };
 }
@@ -963,7 +1007,9 @@ function refresh(skip = -1) {
   }
   $('preview').className = error ? 'error' : '';
   $('preview').textContent =
-    error || info || (!both && same.length && !e.edit ? '같은 노트에 예문을 추가합니다.' : '');
+    error || info || (needsAnalysis(row().form) && koreanStatus === 'failed'
+      ? '기본형 분석을 불러오지 못했습니다. 저장할 뜻을 확인해 주세요.'
+      : !both && same.length && !e.edit ? '같은 노트에 예문을 추가합니다.' : '');
   $('preview').hidden = !$('preview').textContent;
   $('register').disabled = !!(error || info);
   $('register').textContent = e.edit ? '수정 저장' : same.length ? '추가' : '저장';
@@ -1640,6 +1686,7 @@ export async function syncExisting() {
   if (!opened && (state.books.length > 1 || hasRecords)) queueLibrary(0, true);
 }
 export async function practiceOpened() {
+  void prepareKorean();
   await ready;
   if (opened || lastLibraryRead) initialLoad = true;
   opened = true;
@@ -1647,6 +1694,9 @@ export async function practiceOpened() {
 }
 window.addEventListener('sien-library-connected', () => ready.then(() => queueLibrary(0, true)));
 window.addEventListener('online', () => ready.then(() => queueLibrary(0, true)));
+window.addEventListener('online', () => {
+  if (opened && koreanStatus === 'failed') void prepareKorean();
+});
 setInterval(() => {
   if (document.visibilityState === 'visible' && host.closest('.scr')?.classList.contains('on') &&
       Date.now() - lastLibraryRead > 40000 && !libraryBusy && !storageWarning) queueLibrary();

@@ -1,9 +1,10 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const helpers = import('./sien-translation-notes.js');
+const meaning = import('./sien-translation-korean.js').then(m => m.createMeaningResolver(null));
 
 test('a selected Korean verb before 시작 keeps its exact span but suggests the dictionary form', async () => {
-  const { selectedMeaning } = await helpers;
+  const selectedMeaning = await meaning;
   const f = { jp:'翳り', pub:'기울기', mine:'저물기', offsets:[2,3,3] };
   const lines = ['陽は翳り始めていた。','해는 저물기 시작했다.','해가 기울기 시작했다.'];
   assert.equal(selectedMeaning(f, 'pub', lines), '기울다');
@@ -15,7 +16,7 @@ test('a selected Korean verb before 시작 keeps its exact span but suggests the
 });
 
 test('form suggestions leave nouns and ambiguous locations untouched', async () => {
-  const { selectedMeaning } = await helpers;
+  const selectedMeaning = await meaning;
   const form = {jp:'傾き', pub:'기울기',offsets:[-1,-1,-1]};
   assert.equal(selectedMeaning(form, 'pub', ['傾きが大きい。','','기울기가 크다.']), '기울기');
   assert.equal(selectedMeaning({...form,jp:'試合',pub:'경기'}, 'pub', ['試合開始。','','경기 시작.']), '경기');

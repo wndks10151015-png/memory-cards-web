@@ -2,26 +2,6 @@ const normalize = (s) => s.trim().normalize('NFC').toLowerCase();
 
 const unique = (arr) => [...new Set(arr)];
 
-// pub/mine and offsets always point to the literal text used for highlighting.
-// Only suggest a different meaning when BOTH sentences support the verb reading.
-export function selectedMeaning(form, key, lines) {
-  const selected = form[key]?.trim() || '';
-  if (!/^[가-힣]+(?: +[가-힣]+)*기$/u.test(selected) || !form.jp?.trim()) return selected;
-  function after(j, span) {
-    const line = lines[j];
-    let start = form.offsets?.[j];
-    if (!Number.isSafeInteger(start) || start < 0) {
-      start = line.indexOf(span);
-      if (start < 0 || start !== line.lastIndexOf(span)) return '';
-    }
-    if (line.slice(start, start + span.length) !== span) return '';
-    return line.slice(start + span.length);
-  }
-  if (!/^(?:始め|はじめ)/u.test(after(0, form.jp.trim())) ||
-      !/^\s+시작[하했한할해합함]/u.test(after(key === 'mine' ? 1 : 2, selected))) return selected;
-  return selected.slice(0, -1) + '다';
-}
-
 function validName(name) {
   const n = name.trim().normalize('NFC');
   if (new TextEncoder().encode(n + '.md').length > 255) return false;
