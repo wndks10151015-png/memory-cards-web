@@ -54,8 +54,8 @@ const wrap = data => ({ content: JSON.stringify(data) });
 const materialName = id => 'book-' + id + '.json';
 const bookmark = /^position-[a-f0-9-]{36}\.json$/;
 
-const recordName = p => 'practice-' + p.device + '-' + p.book + '-' + p.page + '.json';
-const recordFile = /^practice-[a-f0-9-]{36}-(sample|[a-f0-9]{64})-\d+\.json$/;
+const recordName = p => (p.corrections ? 'corrections-' : 'practice-') + p.device + '-' + p.book + '-' + p.page + '.json';
+const recordFile = /^(?:practice|corrections)-[a-f0-9-]{36}-(sample|[a-f0-9]{64})-\d+\.json$/;
 export function studyDevice(storage) {
   const name = 'sien-translation-device-v1';
   let device = storage.getItem(name);

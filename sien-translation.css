@@ -266,6 +266,57 @@ section,
 .source .row {
   margin: -8px 0 7px;
 }
+.sourceActions {
+  flex-wrap: nowrap;
+  gap: 12px;
+}
+.sourceActions button {
+  white-space: nowrap;
+}
+#originalDialog {
+  width: min(680px, 94vw);
+}
+#originalText {
+  margin: 18px 0;
+  line-height: 1.65;
+  font-size: 20px;
+  max-height: 40dvh;
+}
+#originalForm .row {
+  justify-content: flex-end;
+}
+#restoreOriginal {
+  margin-right: auto;
+  color: var(--link);
+}
+#saveOriginal {
+  min-width: 80px;
+}
+@media (max-width: 480px) {
+  .source .row, .sourceActions {
+    gap: 6px;
+  }
+  .sourceActions button {
+    font-size: 13px;
+    gap: 3px;
+    padding: 0 2px;
+  }
+  #editOriginal svg {
+    display: none;
+  }
+  #originalText {
+    font-size: 17px;
+    margin: 12px 0;
+  }
+}
+@media (max-width: 345px) {
+  .source .row {
+    flex-wrap: wrap;
+  }
+  .sourceActions {
+    margin-left: auto;
+  }
+}
 .jp {
   font-size: clamp(22px, 1.85vw, 26px);
   line-height: 1.7;

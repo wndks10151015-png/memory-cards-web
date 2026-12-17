@@ -108,3 +108,19 @@ test('only encrypted practice pages reach the library and other devices cannot o
   await assert.rejects(b.sync(null,{merge:()=>[copy]}));
   assert.equal(f.calls.filter(c=>c==='PATCH').length,0);
 });
+
+test('encrypted corrections round-trip independently without changing the book',async()=>{
+  const f=fixture(),a=f.device(),b=f.device(),book=a.add('소설');
+  const text='仮の訂正テキスト';
+  await a.sync(null,{hasData:true,merge:(_,device)=>[
+    {device,v:1,book,page:0,items:[]},
+    {device,v:1,book,page:0,corrections:true,items:[[0,'original',{value:text}]]},
+  ]});
+  const serialized=JSON.stringify([...f.gists.values()]);
+  assert(!serialized.includes(text));
+  assert(serialized.includes('corrections-'));
+  let copies;
+  await b.sync(null,{merge:pages=>{copies=pages;return [];}});
+  assert.equal(copies.length,2);
+  assert.equal(copies.find(p=>p.corrections).items[0][2].value,text);
+});

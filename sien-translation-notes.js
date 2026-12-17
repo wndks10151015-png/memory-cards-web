@@ -116,7 +116,7 @@ function exampleId(i, book, samples) {
     .slice(-6);
 }
 
-function buildNotes({ entries, groups, book, samples, bounds, resolveMeta }) {
+function buildNotes({ entries, groups, book, samples, blockSamples = samples, bounds, resolveMeta }) {
   const indexed = new Map();
   for (const e of entries) {
     if (!indexed.has(e.i)) indexed.set(e.i, []);
@@ -129,7 +129,7 @@ function buildNotes({ entries, groups, book, samples, bounds, resolveMeta }) {
   for (const e of entries) if (!owners.has(e.i)) owners.set(e.i, e.word);
   const blocks = new Map();
   for (const i of owners.keys()) {
-    let id = exampleId(i, book, samples);
+    let id = exampleId(i, book, blockSamples);
     while (usedIds.has(id)) id = (parseInt(id, 16) + 1).toString(16).padStart(6, '0').slice(-6);
     usedIds.add(id);
     blocks.set(i, id);

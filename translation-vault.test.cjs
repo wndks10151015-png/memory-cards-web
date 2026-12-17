@@ -167,3 +167,57 @@ test('short comparison uses a separate tip only when chosen, without accumulatin
   assert.match(note,/> \[!tip\] 메모\n> - 한 줄 메모/);
   assert.equal((await writeExpression(r,db)).changed,0);
 });
+
+test('corrected text keeps the imported block ID, manual edits, links and translation choice',async()=>{
+  const {exampleSelection,writeExpression,movedOffset}=await lib,db=storage();
+  const base='雨｜の日',text='雨の日',draft='비 오는 날',published='비가 오는 날';
+  const rain=entry('雨','mine','비','비',[0,0,0]),day=entry('日','mine','날','날',[2,5,6]);
+  const packet=(item,saved,original,noteMine)=>({...row(),original,target:item.word,
+    ...exampleSelection(item,saved,draft,published,{base,text:original,noteMine})});
+  const path='일본어/雨.md';
+  await writeExpression(packet(rain,[],base),db);
+  const first=db.files.get(path),block=first.match(/^\^[a-f0-9]{6}$/m)[0];
+  const fixed=packet(day,[rain],text);
+  await writeExpression(fixed,db);
+  const saved=db.files.get(path);
+  assert(saved.includes('[[雨]]の[[日]]') && saved.includes('==비== 오는 ==날=='));
+  assert(saved.includes(block) && db.files.get('일본어/日.md').includes('#'+block));
+  assert.equal(saved.match(/\[!example\]/g).length,1);
+  const revert=packet(rain,[rain,day],base,text);
+  db.files.set(path,saved.replace('の','と'));
+  await assert.rejects(writeExpression(revert,db));
+  assert.equal(db.files.get(path),saved.replace('の','と'));
+  db.files.set(path,saved);
+  await writeExpression(revert,db);
+  assert(db.files.get(path).includes('[[雨]]｜の[[日]]') && db.files.get(path).includes(block));
+  assert.equal(movedOffset('雨｜と雨','雨と雨','雨',3),2);
+  assert.equal(movedOffset('雨｜と雨','雨と雨','雪',-1),-1);
+});
+test('first export after correction uses original block ID even after another edit and side switch',async()=>{
+  const {exampleSelection,writeExpression}=await lib,db=storage(),initial=storage();
+  const rain=entry('雨','mine','소나기','비',[0,0,0]),base='雨｜の日';
+  const make=(choice,text,noteMine)=>({...row(),original:text,
+    ...exampleSelection(choice,[rain],'소나기 내린 날','비 오는 날',{base,text,noteMine})});
+  const path='일본어/雨.md';
+  await writeExpression(make(rain,base),initial);
+  const block=initial.files.get(path).match(/^\^[a-f0-9]{6}$/m)[0];
+  await writeExpression(make(rain,'雨の日'),db);
+  assert(db.files.get(path).includes(block));
+  await writeExpression(make({...rain,keep:'pub'},'雨の朝','雨の日'),db);
+  assert(db.files.get(path).includes(block) && db.files.get(path).includes('[[雨]]の朝'));
+  assert(db.files.get(path).includes('==비== 오는 날'));
+});
+
+test('ownership can switch between two existing examples after a correction',async()=>{
+  const {exampleSelection,writeExpression}=await lib,db=storage();
+  const rain=entry('雨','mine','빗속','비',[0,0,0]);
+  const day=entry('日','pub','하루','날',[2,4,5]);
+  const base='雨の日｜';
+  const save=(e,saved,text)=>writeExpression({...row(),original:text,target:e.word,
+    ...exampleSelection(e,saved,'빗속의 하루','비 오는 날',{base,text})},db);
+  await save(rain,[],base);
+  await save(day,[rain],base);
+  await save({...rain,keep:'pub'},[rain,day],'雨の日');
+  assert(db.files.get('일본어/雨.md').includes('[[雨]]の[[日]]\n>==비== 오는 ==날=='));
+  assert(db.files.get('일본어/日.md').includes('![[雨#^'));
+});

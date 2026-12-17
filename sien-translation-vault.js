@@ -1,6 +1,6 @@
 // Shared by the study site and the installed plugin. Only structured expression
 // data crosses the frame boundary. Paths and Markdown are constructed locally.
-import { buildNotes, validName, normalize, unique, sourceList, crc32, utf8 } from './sien-translation-notes.js';
+import { buildNotes, validName, normalize, unique, sourceList, crc32, utf8 } from './sien-translation-notes.js?v=20261217-6';
 export const folder = '일본어';
 function check(ok) {
   if (!ok) throw Error('표현이나 예문 형식을 확인해 주세요.');
@@ -38,6 +38,16 @@ function validateItem(item) {
     offsets,
     created: new Date(Number.isFinite(Date.parse(item.created)) ? item.created : Date.now()).toISOString(),
   };
+}
+// A deletion before a repeated word must not move its mark to the first hit.
+export function movedOffset(before, after, term, start) {
+  if (!term) return -1;
+  if (start >= 0 && before.startsWith(term, start)) {
+    if (before.slice(0, start + term.length) === after.slice(0, start + term.length)) return start;
+    if (after.endsWith(before.slice(start))) return after.length - (before.length - start);
+    if (after.startsWith(term, start)) return start;
+  }
+  return after.indexOf(term);
 }
 function bounds(text, e, j) {
   const value = j === 0 ? e.jp : e.pub;
@@ -86,7 +96,7 @@ function annotate(body, item, nl) {
 // The original bridge calls its Korean sentence/selection slots published
 // and pub. Project the chosen translation into those slots together with
 // its own offsets. Do not change the stored publication or the user's draft.
-export function exampleSelection(entry, saved, draft, published) {
+export function exampleSelection(entry, saved, draft, published, source) {
   const mine = e => e.keep === 'mine';
   const index = saved.findIndex(e => e.id === entry.id);
   const old = saved[index];
@@ -108,7 +118,24 @@ export function exampleSelection(entry, saved, draft, published) {
     };
   }
   const result = side(current, entry);
-  if (old && old.word === entry.word && mine(old) !== mine(entry)) result.previous = side(saved, old);
+  function prior(choice) {
+    const previous = side(saved, choice);
+    if (source) {
+      previous.original = (mine(choice) ? source.noteMine : source.notePub) ?? source.base;
+      if (previous.original !== source.text) for (const item of previous.items)
+        item.offsets[0] = movedOffset(source.text, previous.original, item.jp, item.offsets[0]);
+    }
+    return previous;
+  }
+  if (old && old.word === entry.word && mine(old) !== mine(entry)) result.previous = prior(old);
+  if (source) {
+    if (source.text !== source.base) result.baseOriginal = source.base;
+    const owner = saved.find(e => mine(e) === mine(entry));
+    if (owner) {
+      const snapshot = prior(owner);
+      if (snapshot.original !== source.text) result.priorSource = snapshot;
+    }
+  }
   return result;
 }
 
@@ -131,7 +158,9 @@ function plansFor(input, all = false) {
   const groups = unique(words).map((word) => entries.filter((e) => e.word === word));
   check(groups.every((g) => g.length > 0));
   check(!entries.some((e) => e.word !== owner && normalize(e.word) === normalize(owner)));
-  const notes = buildNotes({ entries, groups, book: () => b, samples, bounds, resolveMeta: (e) => e });
+  // Use the immutable import for block IDs, even when the displayed text changes.
+  const blockSamples = input.baseOriginal === undefined ? samples : [[sentence(input.baseOriginal)]];
+  const notes = buildNotes({ entries, groups, book: () => b, samples, blockSamples, bounds, resolveMeta: (e) => e });
   return groups.map((group) => {
     const e = group[0],
       name = e.word + '.md',
@@ -165,10 +194,19 @@ function plansFor(input, all = false) {
 
 export function prepareSave(input) {
   const plans = plansFor(input);
+  let priorSide;
+  if (input.priorSource) {
+    const { items, original, published } = input.priorSource;
+    check(Array.isArray(items) && items[0]?.word);
+    priorSide = { ...input, items, original, published, baseOriginal:input.baseOriginal ?? input.original,
+      target:items[0].word, annotation:null };
+    if (plans[0].name === items[0].word + '.md') plans[0].previous = plansFor(priorSide)[0].example;
+  }
   if (!input.previous) return plans;
   // On a change of side, reconstruct the *old* generated block from
   // structured fields. Never treat caller-supplied Markdown as editable.
-  const old = { ...input, items:input.previous.items, published:input.previous.published, annotation:null };
+  const old = { ...input, items:input.previous.items, published:input.previous.published,
+    original:input.previous.original ?? input.original, baseOriginal:input.baseOriginal ?? input.original, annotation:null };
   const before = plansFor(old, true);
   const target = plans.at(-1);
   const previous = before.find(p => p.name === target.name);
@@ -191,7 +229,7 @@ export function prepareSave(input) {
   }
   if (target.owner && input.items.length > 1) {
     const rest = input.items.slice(1);
-    relink(plansFor({ ...input, items:rest, target:rest[0].word, annotation:null }, true),
+    relink(plansFor(priorSide ?? { ...input, items:rest, target:rest[0].word, annotation:null }, true),
       plansFor(input,true).slice(1));
   }
   return [...changes, ...plans];

@@ -1,9 +1,9 @@
-import { folder, writeExpression, exampleSelection } from './sien-translation-vault.js?v=20261217-5';
+import { folder, writeExpression, exampleSelection, movedOffset } from './sien-translation-vault.js?v=20261217-6';
 import { installSuggestions } from './sien-translation-suggestions.js?v=20261216-7';
 import { createMeaningResolver, loadKorean } from './sien-translation-korean.js?v=20261217-3';
 import { openProgress } from './sien-translation-progress.js?v=20261216-2';
-import { createLibrary, studyDevice } from './sien-translation-library.js?v=20261216-6';
-import { captureSentence, choices, chooseVersion, collectPages, materialize, mergeRecords } from './sien-translation-records.js?v=20261216-6';
+import { createLibrary, studyDevice } from './sien-translation-library.js?v=20261217-6';
+import { captureSentence, choices, chooseVersion, collectPages, materialize, mergeRecords, validOriginal } from './sien-translation-records.js?v=20261217-6';
 import {
   normalize,
   unique,
@@ -13,7 +13,7 @@ import {
   sourceList,
   utf8,
   exampleId,
-} from './sien-translation-notes.js?v=20261217-3';
+} from './sien-translation-notes.js?v=20261217-6';
 // Loaded once by the existing study menu. Documents and drafts stay out of the card sync payload.
 const host = document.getElementById('translationRoot');
 const root = host.attachShadow({ mode: 'open' });
@@ -41,6 +41,18 @@ root.innerHTML = `<slot></slot>
  <div id="stage"></div>
  <div class="storage"></div>
 </main>
+<dialog id="originalDialog" aria-labelledby="originalTitle">
+ <form id="originalForm">
+  <h2 id="originalTitle">원문 수정</h2>
+  <p id="originalHelp">연습 기록과 앞으로 저장할 예문에 반영됩니다. 자료 파일은 그대로 유지됩니다.</p>
+  <textarea id="originalText" lang="ja" aria-label="일본어 원문" aria-describedby="originalHelp" maxlength="48000" required rows="4" spellcheck="false"></textarea>
+  <div class="row">
+   <button type="button" class="ghost" id="restoreOriginal">원본 복원</button>
+   <button type="button" id="cancelOriginal">취소</button>
+   <button type="submit" id="saveOriginal" class="primary">저장</button>
+  </div>
+ </form>
+</dialog>
 <dialog id="sentences" aria-labelledby="bookTitle">
  <div class="row"><h2 id="bookTitle"></h2><button class="square" aria-label="닫기" id="closeSentences"><i data-i="close"></i></button></div>
  <div id="progress" class="muted"></div><progress aria-label="출판본과 비교한 문장 수"></progress>
@@ -72,7 +84,7 @@ root.innerHTML = `<slot></slot>
 const stylesReady = new Promise((resolve) => {
   const sheet = document.createElement('link');
   sheet.rel = 'stylesheet';
-  sheet.href = './sien-translation.css?v=20261216-7';
+  sheet.href = './sien-translation.css?v=20261217-6';
   sheet.onload = () => resolve(true);
   sheet.onerror = () => resolve(false);
   root.prepend(sheet);
@@ -147,7 +159,8 @@ const bySentence = new Map(),
   byWord = new Map();
 const row = () => state.rows[state.index];
 const entriesFor = (i) => bySentence.get(i) ?? [];
-const values = (i) => [samples[i][0], state.rows[i].draft, samples[i][1]];
+const originalAt = (i) => state.rows[i]?.original ?? samples[i][0];
+const values = (i) => [originalAt(i), state.rows[i].draft, samples[i][1]];
 const groups = () => [...byWord.values()];
 function indexEntries() {
   bySentence.clear();
@@ -340,7 +353,7 @@ function sourceHeader() {
   const start = Math.max(b.start, Math.min(i - 4, b.start + b.count - 11));
   $('items').innerHTML = samples
     .slice(start, Math.min(b.start + b.count, start + 11))
-    .map(([jp], k) => {
+    .map((_, k) => {
       const j = start + k,
         num = entriesFor(j).length;
       return (
@@ -349,7 +362,7 @@ function sourceHeader() {
         '"><span class="num">' +
         String(ordinal(j)).padStart(2, '0') +
         '</span><span class="truncate" lang="ja">' +
-        esc(jp) +
+        esc(originalAt(j)) +
         '</span>' +
         (num
           ? '<span class="done" aria-label="표현 ' + num + '개">' + num + '</span>'
@@ -588,25 +601,73 @@ $('docSelect').onchange = (e) => {
 $('category').oninput = $('workTitle').oninput = updateSource;
 $('useBook').onclick = importBook;
 
+// Keep the imported pairs immutable. Their contents identify the book and
+// existing Obsidian blocks across reloads, re-imports and devices.
+function editOriginal() {
+  if (storageWarning || !progressStore) return toast(storageWarning || '저장소를 확인해 주세요.');
+  closeSuggestions();
+  const i = state.index, before = originalAt(i), base = samples[i][0];
+  const dialog = $('originalDialog'), input = $('originalText'), submit = $('saveOriginal');
+  const validate = () => { submit.disabled = !validOriginal(input.value) || input.value === before; };
+  input.value = before;
+  input.oninput = validate;
+  input.onkeydown = event => {
+    if (!event.isComposing && event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {
+      event.preventDefault();
+      submit.click();
+    }
+  };
+  $('restoreOriginal').hidden = before === base;
+  $('restoreOriginal').onclick = () => {
+    input.value = base;
+    validate();
+    input.focus();
+  };
+  $('cancelOriginal').onclick = () => dialog.close();
+  $('originalForm').onsubmit = event => {
+    event.preventDefault();
+    validate();
+    if (submit.disabled || i !== state.index || before !== originalAt(i) || storageWarning) return;
+    const after = input.value;
+    if (after === base) delete row().original;
+    else row().original = after;
+    for (const item of [row().form, ...entriesFor(i)]) {
+      if (item.jp) item.offsets[0] = movedOffset(before, after, item.jp, item.offsets[0]);
+    }
+    save();
+    dialog.close();
+    sourceHeader();
+    if (row().shown) paint();
+    else $('text0').textContent = after;
+    toast(after === base ? '처음 불러온 원문으로 복원했습니다.' : '연습용 원문을 수정했습니다.');
+  };
+  validate();
+  dialog.showModal();
+  input.focus();
+  input.setSelectionRange(0, 0);
+  input.scrollTop = 0;
+}
 function renderExercise() {
   closeSuggestions();
   const i = state.index,
     a = row(),
-    stage = $('stage'),
-    s = samples[i];
+    stage = $('stage');
 
-  const prev = i > book().start ? samples[i - 1][0] : '';
-  const next = atEnd(i) ? '' : samples[i + 1][0];
+  const prev = i > book().start ? originalAt(i - 1) : '';
+  const next = atEnd(i) ? '' : originalAt(i + 1);
   stage.innerHTML =
-    '<article class="source"><div class="row"><h2 class="label blue">일본어 원문</h2><button class="ghost" aria-expanded="false" id="context">앞뒤 문맥 ' +
+    '<article class="source"><div class="row"><h2 class="label blue">일본어 원문</h2>' +
+    '<div class="align sourceActions"><button class="ghost" id="editOriginal">' + icon('pen') + '원문 수정</button>' +
+    '<button class="ghost" aria-expanded="false" id="context">앞뒤 문맥 ' +
     icon('more') +
-    '</button></div><p class="context" lang="ja" hidden>' +
+    '</button></div></div><p class="context" lang="ja" hidden>' +
     esc(prev) +
     '</p><p id="text0" lang="ja" class="jp">' +
-    esc(s[0]) +
+    esc(originalAt(i)) +
     '</p><p class="context" lang="ja" hidden>' +
     esc(next) +
     '</p></article>';
+  $('editOriginal').onclick = editOriginal;
   $('context').hidden = !prev && !next;
   $('context').onclick = () => {
     const open = $('context').getAttribute('aria-expanded') !== 'true';
@@ -979,7 +1040,7 @@ function candidate() {
     if (g.id === e.edit || g.jp !== e.jp || g.learn !== e.learn) return false;
     if (g.word === e.word) return true;
     if (e.customTitle || e.word !== e.jp) return false;
-    const line = samples[e.i][0], start = line.indexOf(e.jp);
+    const line = originalAt(e.i), start = line.indexOf(e.jp);
     return (e.offsets[0] >= 0 && g.offsets[0] === e.offsets[0]) ||
       (start >= 0 && start === line.lastIndexOf(e.jp));
   });
@@ -1404,13 +1465,16 @@ async function writeFolder(expression) {
 function expressionPacket(entry) {
   const i = entry.i,
     b = book(i);
-  const selection = exampleSelection(entry, entriesFor(i), state.rows[i].draft, samples[i][1]);
+  const { draft, noteMine, notePub } = state.rows[i];
+  const original = originalAt(i);
+  const selection = exampleSelection(entry, entriesFor(i), draft, samples[i][1],
+    { base:samples[i][0], text:original, noteMine, notePub });
   return {
     id: b.id,
     number: ordinal(i),
     category: b.category,
     title: b.title,
-    original: samples[i][0],
+    original,
     ...selection,
     target: entry.word,
     annotation: {
@@ -1477,6 +1541,12 @@ async function writeEntry(entry, options = {}) {
     const result = await (window.SienTranslationHost
       ? window.SienTranslationHost.save(packet)
       : writeFolder(packet));
+    const r = state.rows[entry.i], key = entry.keep === 'mine' ? 'noteMine' : 'notePub';
+    if (r.original !== r[key]) {
+      if (r.original) r[key] = r.original;
+      else delete r[key];
+      if (inDictionary) save([entry.i]);
+    }
     lastFile = result.path;
     if ((entry.memo || packet.annotation.mine || packet.annotation.kind) && !result.annotated)
       fileWarning = '추가 기록은 표현 사전에 저장했습니다. 이 기기의 일본어 학습 플러그인을 업데이트한 뒤 노트에 다시 저장해 주세요.';
@@ -1554,7 +1624,12 @@ function adopt(touched) {
     sourceHeader();
     listResults();
   } else if (touched.includes(state.index)) render();
-  else sourceHeader();
+  else {
+    sourceHeader();
+    const [prev, next] = root.querySelectorAll('.source .context');
+    if (prev && state.index > book().start) prev.textContent = originalAt(state.index - 1);
+    if (next && !atEnd(state.index)) next.textContent = originalAt(state.index + 1);
+  }
   showConflicts();
 }
 function showConflicts() {
@@ -1570,16 +1645,17 @@ function showConflicts() {
       if (options.length < 2) continue;
       count++;
       const box = document.createElement('div');
-      const label = field === 'draft' ? '내 번역' : field === 'form' ? '작성 중인 표현' : '표현 사전';
+      const source = field === 'original' || field === 'noteMine' || field === 'notePub';
+      const label = source ? (field === 'original' ? '일본어 원문' : '노트에 저장한 원문') : field === 'draft' ? '내 번역' : field === 'form' ? '작성 중인 표현' : '표현 사전';
       box.textContent = book(i).title + ' · ' + numberText(i) + '번째 문장 · ' + label;
       options.forEach((v,n) => {
         const desc = document.createElement('p');
-        desc.textContent = !v ? '비운 기록' : field === 'draft' ?
+        desc.textContent = source ? (v ?? samples[i][0]) : !v ? '비운 기록' : field === 'draft' ?
           v.draft + (v.shown ? ' (비교 완료)' : ' (작성 중)') :
           [v.jp, v.learn, v.mine, v.pub, v.word, v.reading, v.part, v.level && 'N' + v.level,
             kinds[v.kind], v.memo].filter(Boolean).join(' · ');
         const button = document.createElement('button');
-        button.textContent = v ? '이 기록 사용' : '비운 상태 유지';
+        button.textContent = v || source ? '이 기록 사용' : '비운 상태 유지';
         button.onclick = () => {
           if (r.versions[field] !== heads) { showConflicts(); return; }
           chooseVersion(r, field, n, device);

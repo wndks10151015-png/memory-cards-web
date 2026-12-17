@@ -14,8 +14,16 @@ function verify(ok) {
 function clean(item) {
   return Object.fromEntries(properties.filter(k => item[k] !== undefined).map(k => [k, item[k]]));
 }
+// Keep corrections separate from the immutable, content-addressed book.
+// The last exported text lets the note writer protect hand-edited examples.
+const correctionFields = ['original', 'noteMine', 'notePub'];
+export function validOriginal(text) {
+  return typeof text === 'string' && !!text.trim() && text.length <= 48000 &&
+    !/[\x00-\x08\x0b-\x1f\u2028\u2029]/.test(text);
+}
 function checkValue(field, value) {
   if (value === null) return;
+  if (correctionFields.includes(field)) return verify(validOriginal(value));
   if (field === 'draft') {
     verify(typeof value.draft === 'string' && typeof value.shown === 'boolean');
     return;
@@ -34,7 +42,7 @@ function checkValue(field, value) {
   if (field !== 'form') verify(value.word && value.jp && value.learn && field === entryPrefix + value.id);
 }
 function checkVersion(by, field, v) {
-  verify(field === 'draft' || field === 'form' || (field.startsWith(entryPrefix) && uuid.test(field.slice(entryPrefix.length))));
+  verify(correctionFields.includes(field) || field === 'draft' || field === 'form' || (field.startsWith(entryPrefix) && uuid.test(field.slice(entryPrefix.length))));
   verify(v?.by === by && uuid.test(by) && Number.isSafeInteger(v.at) && v.at >= 0);
   verify(v.clock?.[by] && Object.entries(v.clock).every(([k,n])=>uuid.test(k) && Number.isSafeInteger(n) && n > 0));
   checkValue(field, v.value);
@@ -72,6 +80,7 @@ export function captureSentence(row, entries, writer, at = Date.now()) {
     form: Object.entries(row.form).some(([k,v]) =>
       !['offsets','keep','i','expanded'].includes(k) && v && (!Array.isArray(v) || v.length)) ? clean(row.form) : null,
   };
+  for (const key of correctionFields) if (row[key]) fields[key] = row[key];
   for (const entry of entries) fields[entryPrefix+entry.id] = clean(entry);
   const versions = row.versions || {};
   let dirty = false;
@@ -100,6 +109,7 @@ export function mergeRecords(books, rows, pages, blank, skip = () => false) {
       Number.isSafeInteger(page.page) && page.page >= 0 && Array.isArray(page.items));
     for (const [offset, field, version] of page.items) {
       verify(Number.isSafeInteger(offset) && offset >= 0 && offset < b.count && Math.floor(offset / pageSize) === page.page);
+      verify(correctionFields.includes(field) === (page.corrections === true));
       checkVersion(page.device, field, version);
       const i = b.start + offset;
       const fields = changes.get(i) || rows[i]?.versions || {};
@@ -126,6 +136,9 @@ export function materialize(rows, entries, touched, blank) {
       if (field === 'draft') {
         row.draft = value?.draft ?? '';
         row.shown = value?.shown ?? false;
+      } else if (correctionFields.includes(field)) {
+        if (value === null) delete row[field];
+        else row[field] = value;
       } else if (field === 'form') row.form = value ? { ...blank(), ...value } : blank();
       else if (value) result.push({ ...value, i });
     }
@@ -138,10 +151,11 @@ export function materialize(rows, entries, touched, blank) {
 // untouched fields. Other devices' files are never overwritten or removed.
 export function collectPages(books, rows, device, remote) {
   const old = new Map(), pending = new Map();
-  const key = (book, page) => book + ':' + page;
+  // Older clients can keep syncing practice pages without seeing new fields.
+  const key = (book, page, corrections) => book + ':' + page + (corrections ? ':jp' : '');
   for (const p of remote) {
     if (p.device !== device) continue;
-    const id = key(p.book,p.page);
+    const id = key(p.book,p.page,p.corrections);
     if (!old.has(id)) old.set(id, new Map());
     for (const item of p.items) {
       const k = item[0] + ':' + item[1], saved = old.get(id).get(k);
@@ -152,14 +166,15 @@ export function collectPages(books, rows, device, remote) {
     if (!row.versions) continue;
     const i = Number(index), b = books.find(b => i>=b.start && i<b.start+b.count);
     verify(b && material.test(b.id));
-    const offset = i-b.start, page = Math.floor(offset/pageSize), id = key(b.id,page);
+    const offset = i-b.start, page = Math.floor(offset/pageSize);
     for (const [field, heads] of Object.entries(row.versions)) {
+      const corrections = correctionFields.includes(field), id = key(b.id,page,corrections);
       const v = heads.find(h => h.by === device);
       if (!v) continue;
       const k = offset+':'+field, saved = old.get(id)?.get(k);
       if (saved && dominates(saved[2],v)) continue;
       checkVersion(device,field,v);
-      if (!pending.has(id)) pending.set(id,{v:1,device,book:b.id,page,items:new Map(old.get(id))});
+      if (!pending.has(id)) pending.set(id,{v:1,device,book:b.id,page,...(corrections ? {corrections:true} : {}),items:new Map(old.get(id))});
       pending.get(id).items.set(k,[offset,field,v]);
     }
   }

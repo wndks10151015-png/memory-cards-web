@@ -75,3 +75,43 @@ test('a corrupt batch does not partially apply, and 10127 filled rows write a si
   assert.equal(update.length,1);
   assert.equal(update[0].items.length,400);
 });
+
+test('corrections merge separately from drafts, survive a different book order and restore explicitly',()=>{
+  const first={10:row('비 오는 날')},other={3:row('내 번역')},list=[{...books[0],start:3}];
+  first[10].original='雨の日';
+  first[10].form.memo='남길 메모';
+  captureSentence(first[10],[entry],a,10);
+  captureSentence(other[3],[],b,20);
+  const pages=collectPages(books,first,a,[]);
+  assert.equal(pages.length,2);
+  const jp=pages.find(p=>p.corrections);
+  assert.deepEqual(jp.items.map(t=>t[1]),['original']);
+  assert.throws(()=>mergeRecords(list,other,[{...jp,corrections:false}],blank));
+  const touched=mergeRecords(list,other,pages,blank);
+  const entries=materialize(other,[],touched,blank);
+  assert.equal(other[3].original,'雨の日');
+  assert.equal(other[3].draft,'내 번역');
+  assert.equal(other[3].form.memo,'남길 메모');
+  assert.equal(entries[0].memo,entry.memo);
+  delete other[3].original;
+  other[3].noteMine='雨の日';
+  captureSentence(other[3],entries,b,30);
+  const back=collectPages(list,other,b,pages);
+  materialize(first,[entry],mergeRecords(books,first,back,blank),blank);
+  assert.equal(first[10].original,undefined);
+  assert.equal(first[10].noteMine,'雨の日');
+  assert.equal(first[10].form.memo,'남길 메모');
+});
+test('concurrent corrections keep both versions and reject blank or unsafe strings',()=>{
+  const left={10:{...row(),original:'一'}},right={10:{...row(),original:'二'}};
+  captureSentence(left[10],[],a,1);
+  captureSentence(right[10],[],b,2);
+  const fromRight=collectPages(books,right,b,[]);
+  materialize(left,[],mergeRecords(books,left,fromRight,blank),blank);
+  assert.deepEqual(choices(left[10].versions.original),['二','一']);
+  for (const text of ['  ', 'a\x00b','あ'.repeat(48001)]) {
+    const bad=structuredClone(fromRight);
+    bad[0].items[0][2].value=text;
+    assert.throws(()=>mergeRecords(books,{},bad,blank));
+  }
+});
