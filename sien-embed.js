@@ -141,7 +141,14 @@
     if(d?.type==='sien-browser-exchange'&&d.session===connectionRequest&&window.SienTranslationHost?.localOnly){
       let ok=false;
       try{
-        if(window.sienAccountMismatch||!window.sienBootComplete)throw Error('학습 기록 확인 대기');
+        // The manual command can open a new study tab. The host handshake
+        // precedes loading cached grades and merging the first vault snapshot.
+        if(!window.sienBootComplete)await new Promise((resolve,reject)=>{
+          const ready=()=>{clearTimeout(timer);resolve();};
+          const timer=setTimeout(()=>{window.removeEventListener('sien-boot-complete',ready);reject(Error('학습 기록 확인 대기'));},90000);
+          window.addEventListener('sien-boot-complete',ready,{once:true});
+        });
+        if(window.sienAccountMismatch)throw Error('학습 기록 확인 대기');
         if(d.action==='prepare'){
           ok=!!(await SienApp.sync())&&!Object.keys(localStorage).some(k=>k.startsWith('sien-pending-v1:'));
         }else if(d.action==='practice'){

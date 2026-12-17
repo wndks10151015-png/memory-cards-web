@@ -60,6 +60,6 @@
   for(const id of ['todayAgainBox','scrSession','scrWeak','scrYm','smNew','rHint','rNextNew','restToday','rOffAll'])$(id)?.setAttribute('hidden','');
   for(const id of ['tglReshow','restDow','restDate','intakeCap','retRange','cretRange','xretRange','fwBox'])$(id)?.closest('.field,.tgl-row')?.setAttribute('hidden','');
   for(const el of document.querySelectorAll('[data-go="scrWeak"],[data-go="scrYm"],[data-go="scrSession"]'))el.remove();
-  const help=$('scrHelp')?.querySelector('.sub-inner');if(help)help.innerHTML='<h2>Anki SM-2 학습</h2><p>신규 카드와 복습 카드를 덱 옵션의 순서로 섞습니다. 시간이 된 학습 카드가 먼저 나오며, 다른 카드가 끝나면 20분 이내의 학습 카드를 미리 보여 줍니다.</p><p>정답을 공개한 뒤 다시·어려움·알맞음·쉬움으로 답변합니다. 버튼에 표시되는 간격과 실제 다음 복습 일정은 같은 계산을 사용합니다.</p><p>단계·간격·하루 한도·수집 및 표시 순서는 덱 메뉴의 학습 옵션에서 바꿉니다. 카드 일시 중단·내일로 묻기·되돌리기를 지원합니다.</p><p>새로 고침이나 기기 변경으로 기존 복습 일정이 다시 계산되지는 않습니다. 기록은 기존 GitHub 동기화를 사용합니다.</p>';
+  const help=$('scrHelp')?.querySelector('.sub-inner');if(help)help.innerHTML='<h2>Anki SM-2 학습</h2><p>신규 카드와 복습 카드를 덱 옵션의 순서로 섞습니다. 시간이 된 학습 카드가 먼저 나오며, 다른 카드가 끝나면 20분 이내의 학습 카드를 미리 보여 줍니다.</p><p>정답을 공개한 뒤 다시·어려움·알맞음·쉬움으로 답변합니다. 버튼에 표시되는 간격과 실제 다음 복습 일정은 같은 계산을 사용합니다.</p><p>단계·간격·하루 한도·수집 및 표시 순서는 덱 메뉴의 학습 옵션에서 바꿉니다. 카드 일시 중단·내일로 묻기·되돌리기를 지원합니다.</p><p>새로 고침이나 기기 변경으로 기존 복습 일정이 다시 계산되지는 않습니다. 옵시디언에서는 Syncthing으로 학습 기록을 공유합니다. 외부 브라우저에서 공부하기 전후에는 옵시디언에서 ‘외부 브라우저와 학습 기록 주고받기’를 실행하세요.</p>';
   window.SienAnkiUI={invalidate,plan};
 })();
