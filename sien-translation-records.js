@@ -180,3 +180,37 @@ export function collectPages(books, rows, device, remote) {
   }
   return [...pending.values()].map(p=>({...p,items:[...p.items.values()]}));
 }
+
+// An existing profile can already hold changes from retired devices. Include
+// missing versions in this writer's own encrypted vault pages. Never forge a
+// peer's version clock, change its file or upload these copies to the Gist.
+const pageKey = p => p.book + ':' + p.page + (p.corrections ? ':jp' : '');
+export function expandVaultPages(pages) {
+  return pages.flatMap(page => {
+    const { carried = [], ...own } = page;
+    verify(Array.isArray(carried) && carried.every(copy =>
+      !copy.carried && copy.device !== own.device && pageKey(copy) === pageKey(own)));
+    return [own, ...carried];
+  });
+}
+export function collectVaultPages(books, rows, writer, pages, expanded) {
+  const ours = new Map(pages.filter(p => p.device === writer).map(p => [pageKey(p), p]));
+  const changes = new Map();
+  for (const page of collectPages(books, rows, writer, expanded)) {
+    const k = pageKey(page);
+    changes.set(k, { ...page, carried: [...(ours.get(k)?.carried || [])] });
+  }
+  const peers = new Set();
+  for (const row of Object.values(rows))
+    for (const heads of Object.values(row.versions || {}))
+      for (const v of heads) if (v.by !== writer) peers.add(v.by);
+  for (const peer of peers) {
+    for (const page of collectPages(books, rows, peer, expanded)) {
+      const k = pageKey(page);
+      const parent = changes.get(k) || ours.get(k) || { ...page, device: writer, items: [] };
+      const carried = (parent.carried || []).filter(copy => copy.device !== peer);
+      changes.set(k, { ...parent, carried: [...carried, page] });
+    }
+  }
+  return [...changes.values()];
+}

@@ -115,3 +115,29 @@ test('concurrent corrections keep both versions and reject blank or unsafe strin
     assert.throws(()=>mergeRecords(books,{},bad,blank));
   }
 });
+test('vault bootstrap carries foreign drafts, expressions and corrections without impersonating their author',()=>{
+  const {collectVaultPages,expandVaultPages}=require('./sien-translation-records.js');
+  const rows={10:row('폰 초안'),11:row('PC 초안'),10040:row('예전 기기')};
+  rows[10].original='雨が降る。';captureSentence(rows[10],[entry],b,2);
+  captureSentence(rows[11],[],a,3);captureSentence(rows[10040],[],c,4);
+  const fromPC=collectVaultPages(books,rows,a,[],[]);
+  assert(fromPC.every(p=>p.device===a));
+  const expanded=expandVaultPages(fromPC);
+  const next={};const touched=mergeRecords(books,next,expanded,blank);
+  const entries=materialize(next,[],touched,blank);
+  assert.equal(entries[0].memo,'복습');assert.equal(next[10].draft,'폰 초안');
+  assert.equal(next[10].original,'雨が降る。');assert.equal(next[10040].draft,'예전 기기');
+  assert.deepEqual(collectVaultPages(books,next,b,fromPC,expanded),[]);
+  assert.deepEqual(collectVaultPages(books,rows,a,fromPC,expanded),[]);
+  rows[11].draft='PC 수정';captureSentence(rows[11],[],a,5);
+  const newer=collectVaultPages(books,rows,a,fromPC,expanded);
+  assert.equal(newer.length,1);assert.equal(newer[0].carried[0].device,b);
+  const data=expandVaultPages(newer);
+  assert.deepEqual(mergeRecords(books,next,data,blank),[11]);
+  assert.equal(collectPages(books,rows,a,[])[0].items.some(x=>x[2].by!==a),false);
+  next[10].draft='폰 수정';captureSentence(next[10],entries,b,6);
+  const phone=collectVaultPages(books,next,b,fromPC,expanded);
+  assert.deepEqual(mergeRecords(books,rows,expandVaultPages([...fromPC,...phone]),blank),[10]);
+  materialize(rows,[entry],[10],blank);
+  assert.equal(rows[10].draft,'폰 수정');
+});

@@ -10272,7 +10272,7 @@ function go(id){
     renderList(true);
   }
   if(id==='scrTranslate'){
-    import('./sien-translation.js?v=20261217-8').then(m=>m.practiceOpened()).catch(err=>{
+    import('./sien-translation.js?v=20261217-9').then(m=>m.practiceOpened()).catch(err=>{
       console.error(err);
       $('translationRoot').textContent='번역 연습을 열 수 없습니다. 새로고침 후 다시 시도해 주세요.';
     });
@@ -18779,7 +18779,7 @@ window.addEventListener('sien-library-connected', async () => {
     if (!indexedDB.databases || document.getElementById('translationRoot')?.shadowRoot) return;
     const existing = (await indexedDB.databases()).some(db => ['sien-translation-local-books','sien-translation-progress'].includes(db.name));
     if (existing && !document.getElementById('translationRoot')?.shadowRoot) {
-      const practice = await import('./sien-translation.js?v=20261217-8');
+      const practice = await import('./sien-translation.js?v=20261217-9');
       practice.syncExisting();
     }
   } catch { /* Opening the practice menu will retry. */ }

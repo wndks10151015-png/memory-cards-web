@@ -3,7 +3,7 @@ import { installSuggestions } from './sien-translation-suggestions.js?v=20261216
 import { createMeaningResolver, loadKorean } from './sien-translation-korean.js?v=20261217-3';
 import { openProgress } from './sien-translation-progress.js?v=20261216-2';
 import { createLibrary, studyDevice } from './sien-translation-library.js?v=20261217-8';
-import { captureSentence, choices, chooseVersion, collectPages, materialize, mergeRecords, validOriginal } from './sien-translation-records.js?v=20261217-6';
+import { captureSentence, choices, chooseVersion, collectPages, collectVaultPages, expandVaultPages, materialize, mergeRecords, validOriginal } from './sien-translation-records.js?v=20261217-9';
 import {
   normalize,
   unique,
@@ -1682,10 +1682,11 @@ function showConflicts() {
   area.hidden = count === 0;
   summary.textContent = '기기별로 다르게 작성한 기록 ' + count + '건 · 사용할 기록 선택';
 }
-function mergeStudy(pages, writer) {
+function mergeStudy(pages, writer, vault = false) {
   if (writer !== device || storageWarning) throw Error('번역 기록 저장을 확인해 주세요.');
   deferredMerge = false;
-  const touched = mergeRecords(state.books, state.rows, pages, blank, i => {
+  const expanded = vault ? expandVaultPages(pages) : pages;
+  const touched = mergeRecords(state.books, state.rows, expanded, blank, i => {
     // A render during typing would replace the active input and break Korean IME.
     if (writing || root.querySelector('dialog[open]') ||
         (!inDictionary && state.index === i && document.hasFocus() &&
@@ -1696,7 +1697,8 @@ function mergeStudy(pages, writer) {
     return false;
   });
   adopt(touched);
-  return collectPages(state.books, state.rows, device, pages);
+  return vault ? collectVaultPages(state.books, state.rows, device, pages, expanded)
+    : collectPages(state.books, state.rows, device, pages);
 }
 function resumeMerge() {
   if (deferredMerge && !writing && !root.querySelector('dialog[open]')) queueLibrary(200);
@@ -1723,12 +1725,12 @@ async function syncLibrary() {
   try {
     await navigator.locks.request('sien-translation-library-v1', async () => {
       if (storageWarning || !libraryAccount()) return;
-      const options = () => {
+      const options = (vault = true) => {
         const b = book();
         return {
           books: state.books.slice(1).map(({ id, category, title, count, start }) => ({ id, category, title, count, start })),
           position: b.id === 'sample' && !b.stamp ? null : { id: b.id, at: b.at || 0, stamp: b.stamp || 1 },
-          study: { hasData: hasRecords, merge: mergeStudy },
+          study: { hasData: hasRecords, merge: (pages, writer) => mergeStudy(pages, writer, vault) },
           pairs: item => samples.slice(item.start, item.start + item.count),
           accept: acceptBook, receive: receivePosition, fresh,
         };
@@ -1743,7 +1745,7 @@ async function syncLibrary() {
       // Local writes and reads never wait for a cloud quota or a retry timer.
       if (local === null || Date.now() >= nextBackup || fresh) {
         try {
-          const uploaded = await library.sync(options());
+          const uploaded = await library.sync(options(false));
           if (local === null && !exchange && uploaded) nextWrite = Date.now() + 4500;
           backupDue = false;
           nextBackup = Date.now() + (uploaded ? 360000 : 60000);
