@@ -1,0 +1,19 @@
+SIEN uses the JMdict dictionary file, copyright Electronic Dictionary
+Research and Development Group (EDRDG). The dictionary project and
+documentation are available at
+https://www.edrdg.org/wiki/index.php/JMdict-EDICT_Dictionary_Project
+https://www.edrdg.org/edrdg/licence.html
+
+The separate verbs.json data file is an adaptation distributed under
+the same Creative Commons Attribution-ShareAlike 4.0 International licence.
+https://creativecommons.org/licenses/by-sa/4.0/
+Source snapshot 2026-12-15 via scriptin/jmdict-simplified
+https://github.com/scriptin/jmdict-simplified/releases/tag/3.6.2%2B20261215195728
+jmdict-eng-3.6.2+20261215195728.json.tgz
+SHA256 8ae6b54b3e0cdb61d3fe7bbd66677957d391c66fa3d067169ac59d99e5908973
+
+SIEN extracts Japanese verb spellings, readings and vi/vt tags.
+The key combines the dictionary form, a slash and the kana reading.
+Tags are 1 for intransitive, 2 for transitive, 3 for both in one entry.
+Conflicts across different entries are omitted.
+No EDRDG endorsement is implied.

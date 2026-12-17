@@ -1,0 +1,7 @@
+Kuromoji.js by Takuya Asano and contributors, fork @patdx/kuromoji 1.0.4
+https://github.com/patdx/kuromoji.js
+Apache License 2.0 (see LICENSE-2.0.txt)
+Modified for SIEN: retain tokenizer, lattice, Viterbi search and formatter,
+use a sorted compact lexicon instead of the upstream trie and target map.
+The IPADIC data distributed with this package is repacked as ipadic.bin.
+IPADIC copyright and conditions are reproduced in COPYING.txt.

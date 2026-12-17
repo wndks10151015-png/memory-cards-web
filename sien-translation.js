@@ -895,6 +895,9 @@ function composer() {
     '<p class="sourceLine">출처　<span>' +
     esc(sourceList([book()]).join(' · ')) +
     '</span></p>' +
+    '<details class="sourceLine"><summary>사전 정보</summary>Kuromoji · IPADIC · ' +
+    '<a target="_blank" rel="noopener" href="https://www.edrdg.org/wiki/index.php/JMdict-EDICT_Dictionary_Project">JMdict</a> © EDRDG ' +
+    '<a target="_blank" rel="noopener" href="./vendor/jmdict/NOTICE.txt">동사 정보 및 이용 조건 (CC BY-SA 4.0)</a></details>' +
     '<div class="metaGrid appFields"><label>내 번역에서 선택<input id="mine" maxlength="250"></label><label>출판본에서 선택<input id="pub" maxlength="250"></label>' +
     '<label>기록 유형<select id="kind">' +
     kinds.map((k, i) => '<option value="' + i + '">' + k + '</option>').join('') +
@@ -1331,9 +1334,45 @@ async function connectFolder() {
   return dir;
 }
 
+// Standalone folder saves use the same tokenizer. The embedded view
+// delegates to Alt+W's dictionary and never downloads a second copy.
+let analyzeJapanese;
+async function folderSelection(expression) {
+  const item = expression.items.at(-1);
+  if (!expression.autoLemma || item.word !== item.jp || item.word !== expression.target) return {};
+  let match;
+  try {
+    if (!analyzeJapanese) {
+      const { createJapaneseAnalyzer } = await import('./sien-translation-japanese.js?v=1');
+      analyzeJapanese = createJapaneseAnalyzer(async () => {
+        const response = await fetch(new URL('./vendor/kuromoji-ipadic/ipadic.bin', import.meta.url));
+        if (!response.ok) throw Error('IPADIC');
+        return response.arrayBuffer();
+      }, async () => {
+        const response = await fetch(new URL('./vendor/jmdict/verbs.json', import.meta.url));
+        if (!response.ok) throw Error('JMdict');
+        return response.json();
+      });
+    }
+    match = await analyzeJapanese(expression.original, item.jp, item.offsets?.[0]);
+  } catch {
+    throw Error('일본어 사전을 불러오지 못했습니다. 다시 시도하거나 노트 이름을 직접 지정해 주세요.');
+  }
+  if (!match || !validName(match.lemma)) return {};
+  const redirected = match.lemma !== item.word;
+  const prior = hints(match.lemma);
+  const metadata = {};
+  if (expression.autoReading) metadata.reading = prior.reading || match.reading;
+  if (expression.autoPart) metadata.part = prior.part || (match.part === '동사' ? '' : match.part);
+  if (redirected && !expression.keepLevel) metadata.level = prior.level;
+  Object.assign(item, metadata, { word: match.lemma });
+  expression.target = match.lemma;
+  return { lemma: redirected ? match.lemma : undefined, metadata, missing: item.part ? [] : ['품사'] };
+}
 async function writeFolder(expression) {
   const sub = await connectFolder();
-  return writeExpression(expression, {
+  const selection = await folderSelection(expression);
+  const written = await writeExpression(expression, {
     async read(plan) {
       try {
         return await (await (await sub.getFileHandle(plan.name)).getFile()).text();
@@ -1359,6 +1398,7 @@ async function writeFolder(expression) {
       if ((await (await file.getFile()).text()) !== next) throw Error('파일 내용을 확인하지 못했습니다.');
     },
   });
+  return { ...written, ...selection };
 }
 function expressionPacket(entry) {
   const i = entry.i,
