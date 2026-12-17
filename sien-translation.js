@@ -199,7 +199,7 @@ function save(also = [], fromCloud = false) {
   const changes = indexes.map(record);
   saving++;
   warn();
-  progressStore
+  return progressStore
     .save(state.index, state.books, changes)
     .catch((err) => {
       storageWarning ||= err?.message?.includes('다른 창')
@@ -216,7 +216,7 @@ function warn() {
   $('alert').textContent = [storageWarning, fileWarning].filter(Boolean).join(' ');
   $('alert').hidden = !$('alert').textContent;
   const status = storageWarning ? '브라우저 저장 중단' : saving ? '진행도 저장 중…' : '진행도 자동 저장';
-  const destination = writing
+  const destination = removing ? '표현 삭제 확인 중…' : writing
     ? '노트 저장 중…'
     : lastFile
       ? lastFile + ' 저장됨'
@@ -935,9 +935,11 @@ function composer() {
     '<form id="entry" autocomplete="off">' +
     '<div class="row simpleTitle"><h2>' +
     (f.edit ? '표현 수정' : '표현 추가') +
-    '</h2><button type="button" id="reset" class="ghost">' +
+    '</h2><div class="align">' +
+    (f.edit ? '<button type="button" id="removeExpression" class="ghost delete">삭제</button>' : '') +
+    '<button type="button" id="reset" class="ghost">' +
     (f.edit ? '취소' : '초기화') +
-    '</button></div>' +
+    '</button></div></div>' +
     '<div class="capture">' + termField('jp', '일본어', '원문 선택', 250) +
     '<span class="flow" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M3 12h17m-7-7 7 7-7 7"/></svg></span>' +
     '<label>뜻<input id="learn" placeholder="번역에서 선택" maxlength="250"></label>' +
@@ -1012,6 +1014,7 @@ function composer() {
     ['theirs', 'pub'],
   ])
     $(id).onclick = () => pickTranslation(k, f[k], f.offsets[names.indexOf(k)], -1, true);
+  if (f.edit) $('removeExpression').onclick = () => removeEntry(f.edit);
   $('reset').onclick = () => {
     row().form = blank();
     composer();
@@ -1098,7 +1101,7 @@ async function register() {
   if (!data.mine && state.rows[data.i].draft.includes(data.learn)) data.mine = data.learn;
   const autoLemma = !id && !e.customTitle && e.jp === e.word;
   if (!(await writeEntry(data, {
-    autoLemma, onlyStem: same.length > 0, autoReading: !e.reading?.trim(), autoPart: e.part === undefined,
+    autoLemma, newEntry: !id, onlyStem: same.length > 0, autoReading: !e.reading?.trim(), autoPart: e.part === undefined,
   }))) return;
   const meta = resolveMeta(data);
   const touched = [];
@@ -1191,18 +1194,56 @@ async function editEntry(id) {
   $('composer').scrollIntoView({ block: 'nearest' });
 }
 async function removeEntry(id) {
-  const idx = state.entries.findIndex((x) => x.id === id);
-  if (idx < 0) return;
-  const e = state.entries[idx];
-  if (!(await ask('사전에서 ‘' + e.word + '’의 이 기록을 삭제할까요? 이미 저장한 파일은 남아 있어요.')))
-    return;
-  state.entries.splice(idx, 1);
-  indexEntries();
-  if (state.rows[e.i].form.edit === id) state.rows[e.i].form = blank();
-  sourceHeader();
-  save([e.i]);
-  listResults();
-  toast('사전에서 기록을 삭제했어요.');
+  const e = state.entries.find(x => x.id === id);
+  if (!e || writing || storageWarning || !progressStore) return;
+  const main = root.querySelector('main'), r = state.rows[e.i];
+  if (choices(r.versions?.['entry/'+id] || []).length > 1)
+    return toast('다른 기기의 수정 기록을 먼저 확인해 주세요.');
+  writing = removing = main.inert = true;
+  fileWarning = '';
+  warn();
+  try {
+    let message = '표현 사전에서 삭제했습니다.';
+    if (embedded) {
+      const remove = window.SienTranslationHost?.remove;
+      if (!remove) throw Error('일본어 카드 동기화 2.3.1 이상으로 업데이트한 뒤 학습 탭을 다시 열어 주세요.');
+      const packet = expressionPacket(e);
+      // Use the last exported original, even if the exercise was corrected later.
+      if (packet.priorSource) {
+        Object.assign(packet, packet.priorSource);
+        packet.baseOriginal = samples[e.i][0];
+        delete packet.priorSource;
+      }
+      packet.selected = entriesFor(e.i).filter(x => (x.keep === 'mine') === (e.keep === 'mine')).indexOf(e);
+      packet.shared = (byWord.get(normalize(e.word)) || []).length > 1;
+      const result = await remove(packet);
+      if (result.cancelled) return;
+      message = result.mode === 'trash' ? '표현을 삭제하고 노트를 휴지통으로 옮겼습니다.'
+        : result.mode === 'missing' ? '이미 휴지통에 있는 노트의 표현 기록을 삭제했습니다.'
+        : result.mode === 'unchanged' ? '표현 기록만 삭제했습니다. 기존 노트는 유지했습니다.'
+        : result.mode === 'restore' ? '표현을 삭제하고 기존 노트를 복원했습니다.'
+        : '표현을 삭제했습니다. 기존 노트의 속성은 유지했습니다.';
+    } else if (!await ask('‘' + e.word + '’을 표현 사전에서만 삭제할까요? 노트도 함께 정리하려면 옵시디언 학습 탭에서 삭제하세요.')) return;
+    const idx = state.entries.indexOf(e);
+    if (idx < 0) throw Error('표현이 변경되었습니다. 동기화 상태를 확인해 주세요.');
+    state.entries.splice(idx, 1);
+    indexEntries();
+    if (r.form.edit === id) r.form = blank();
+    lastFile = '';
+    sourceHeader();
+    await save([e.i]);
+    if (embedded) void window.SienApp?.sync();
+    if (inDictionary) listResults();
+    else { composer(); savedList(); }
+    toast(storageWarning || message);
+  } catch (err) {
+    fileWarning = err.message || '삭제하지 못했습니다. 노트를 확인해 주세요.';
+    toast(fileWarning);
+  } finally {
+    writing = removing = main.inert = false;
+    resumeMerge();
+    warn();
+  }
 }
 function renderDictionary() {
   closeSuggestions();
@@ -1488,7 +1529,7 @@ function expressionPacket(entry) {
     keepLevel: entry.keepLevel === true,
   };
 }
-let writing = false,
+let writing = false, removing = false,
   lastFile = '';
 function showAutoHints() {
   if (!window.SienTranslationHost?.dictionary || !$('reading')) return;

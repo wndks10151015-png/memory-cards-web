@@ -26,6 +26,19 @@
         parent.postMessage({type:'sien-vault-exchange',session:connectionRequest,requestId,query:data.localOnly?{...query,version:2}:query},event.origin);
       }):null,
       dictionary:data.translationDictionary===true,
+      remove:data.translationRemoval===true?expression=>new Promise((resolve,reject)=>{
+        const requestId=crypto.randomUUID();
+        const timer=setTimeout(()=>{
+          saves.delete(requestId);
+          reject(Error('삭제 결과를 받지 못했습니다. 노트를 확인해 주세요.'));
+        },120000);
+        saves.set(requestId,d=>{
+          clearTimeout(timer);
+          if(d.ok&&(d.cancelled||['trash','restore','partial','missing','unchanged'].includes(d.mode)))resolve(d);
+          else reject(Error(d.message||'노트를 변경하지 못했습니다.'));
+        });
+        parent.postMessage({type:'sien-remove-translation',requestId,session:connectionRequest,expression},event.origin);
+      }):null,
       checkTitles(items){
         parent.postMessage({type:'sien-check-translation-titles',session:connectionRequest,items},event.origin);
       },
@@ -152,7 +165,7 @@
         if(d.action==='prepare'){
           ok=!!(await SienApp.sync())&&!Object.keys(localStorage).some(k=>k.startsWith('sien-pending-v1:'));
         }else if(d.action==='practice'){
-          const m=await import('./sien-translation.js?v=20261217-11');
+          const m=await import('./sien-translation.js?v=20261217-14');
           await m.exchangeBrowser(d.connection);
           ok=!!(await SienApp.sync());
         }
