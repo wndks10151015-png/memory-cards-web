@@ -5,6 +5,15 @@
   function connectNotes(event,data){
     if(data.translationNotes!==connectionRequest||!['app://obsidian.md','capacitor://localhost','http://localhost','https://localhost'].includes(event.origin))return;
     window.SienTranslationHost={
+      cards:data.cardVault===true?query=>new Promise((resolve,reject)=>{
+        const requestId=crypto.randomUUID();
+        const timer=setTimeout(()=>{exchanges.delete(requestId);reject(Error('볼트 응답 지연'));},90000);
+        exchanges.set(requestId,d=>{
+          clearTimeout(timer);
+          if(d.ok)resolve(d.value);else reject(Error('볼트 동기화 파일을 기다리고 있습니다.'));
+        });
+        parent.postMessage({type:'sien-cards',session:connectionRequest,requestId,query},event.origin);
+      }):null,
       exchange:data.vaultExchange===1?query=>new Promise((resolve,reject)=>{
         const requestId=crypto.randomUUID();
         const timer=setTimeout(()=>{exchanges.delete(requestId);reject(Error('볼트 응답 지연'));},30000);
@@ -35,6 +44,9 @@
         });
       },
     };
+    if(data.cardVault&&navigator.serviceWorker&&!window.sienVaultShell){
+      window.sienVaultShell=navigator.serviceWorker.register('./sien-vault-worker.js',{scope:'./?embedded=obsidian',updateViaCache:'none'}).catch(()=>null);
+    }
     parent.postMessage({type:'sien-translation-ready',session:connectionRequest},event.origin);
     window.dispatchEvent(new Event('sien-translation-connected'));
   }
@@ -48,7 +60,7 @@
     if(d.requestId!==connectionRequest||!value||typeof value.token!=='string'||!value.token||value.token.length>512||!/^[A-Za-z0-9_]+$/.test(value.token)||!/^[a-f0-9]{32}$/.test(value.gistId||'')||!/^[A-Za-z0-9][A-Za-z0-9-]{0,38}$/.test(value.username||''))return;
     const initial=waitingForHost,changed=await SienApp.setHostConnection(value);
     if(changed===null){
-      finishConnection();toast('현재 학습 계정과 Obsidian의 연결이 다릅니다. 기존 기록을 보호하기 위해 자동 변경하지 않았습니다.');return;
+      window.sienAccountMismatch=true;finishConnection();toast('현재 학습 계정과 Obsidian의 연결이 다릅니다. 기존 기록을 보호하기 위해 자동 변경하지 않았습니다.');return;
     }
     finishConnection();if(!changed||initial)return;
     // The initial boot owns its first download. Later rotations use the existing
@@ -106,7 +118,7 @@
       const c=cur();if(c)decorate($('cFront'),c,'f');return;
     }
     if(!host||event.origin!==host.origin)return;
-    if(d?.type==='sien-vault-result'&&d.session===connectionRequest){
+    if((d?.type==='sien-cards-result'||d?.type==='sien-vault-result')&&d.session===connectionRequest){
       const done=exchanges.get(d.requestId);
       if(done){exchanges.delete(d.requestId);done(d);}
       return;

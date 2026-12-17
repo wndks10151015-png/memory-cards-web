@@ -18500,6 +18500,13 @@ function setSyncStatusUI(status, err){
   const statusBadge = $('syncStatusBadge');
   const stateBadge = $('gistSyncStateBadge');
   const cfg = getGistConfig();
+  if(window.SienTranslationHost?.cards){
+    const text=status==='synced'?'볼트 저장 완료':status==='syncing'?'볼트 확인 중':'기기 저장 · 볼트 대기';
+    if(badgeLabel)badgeLabel.textContent=text;
+    if(statusBadge)statusBadge.textContent='Syncthing';
+    if(stateBadge)stateBadge.textContent=text;
+    return;
+  }
 
   const IC_SYNC = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="14" height="14" style="animation:spin 1s linear infinite;" aria-hidden="true"><path d="M21.5 2v6h-6M2.5 22v-6h6M2 11.5a10 10 0 0 1 18.8-4.3M22 12.5a10 10 0 0 1-18.8 4.2"/></svg>';
   const IC_CLOUD = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="14" height="14" aria-hidden="true"><path d="M18 10h-1.26A8 8 0 1 0 9 20h9a5 5 0 0 0 0-10z"/></svg>';
@@ -18785,7 +18792,7 @@ window.addEventListener('sien-library-connected', async () => {
   } catch { /* Opening the practice menu will retry. */ }
 });
 </script>
-<script src="sien-app.js?v=20261217-8"></script>
-<script src="sien-embed.js?v=20261217-8"></script>
+<script src="sien-app.js?v=20261217-10"></script>
+<script src="sien-embed.js?v=20261217-10"></script>
 </body>
 </html>

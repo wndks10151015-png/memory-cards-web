@@ -1,4 +1,4 @@
-/* Personal Gist transport. Each browser owns its journal; no whole-collection PUT. */
+/* Obsidian uses the vault. External browsers keep the Gist journal transport. */
 (function(){
   'use strict';
   if(!window.SienSessions||!window.SienAnkiUI||!window.SienRandom){const url=new URL(location.href);if(url.searchParams.get('v')!=='20261021-22'){url.searchParams.set('v','20261021-22');location.replace(url.href);}else showBanner('학습 화면을 다시 불러와 주세요. 미전송 기록은 이 기기에 보관되어 있습니다.',false);return;}
@@ -120,7 +120,7 @@
     }catch{return [];} // Keep the original journal and the durable queue on transport failure.
   }
   function queueReplica(){
-    if(!window.SienTranslationHost?.exchange)return;
+    if(vaultHost()||!window.SienTranslationHost?.exchange)return;
     clearTimeout(replicaTimer);replicaTimer=setTimeout(()=>void vaultReviews(),350);
   }
   function translationAccount(){
@@ -200,6 +200,57 @@
     // A grade can arrive while IndexedDB is committing; retain it in the view and outbox.
     capture();merged=merge();clock=Math.max(clock,merged.clock);apply(merged.payload,merged.deleted);
   }
+  const vaultHost=()=>window.SienTranslationHost?.cards;
+  let vaultRevision='',vaultRetry=0,vaultMigrated=false;
+  function protectHistory(before,after,packet){
+    const logs=new Set(after.state.log.map(S.logKey)),undo=new Set(packet.removedLogs);
+    const reset=new Set(packet.resetStates),ids=new Set(after.cards.map(c=>c.id)),removed=new Set(packet.blocked);
+    if(before.state.log.some(e=>!logs.has(S.logKey(e))&&!undo.has(S.logKey(e)))||
+      Object.keys(before.state.cards).some(id=>!Object.hasOwn(after.state.cards,id)&&!reset.has(id))||
+      before.cards.some(c=>!ids.has(c.id)&&!removed.has(c.id)))
+      throw Error('이 기기의 카드나 학습 기록이 아직 볼트에 모두 도착하지 않았습니다. 기기 기록을 유지합니다.');
+  }
+  async function syncCards(manual){
+    if(!ready)return false;
+    clearTimeout(timer);timer=null;
+    try{
+      if(window.sienAccountMismatch)throw Error('학습 계정이 달라 동기화를 보류했습니다.');
+      capture();await chain;
+      // Migrate any reports left in the previous encrypted relay. This path
+      // never calls the API and an empty profile needs no GitHub connection.
+      let legacy=[];
+      if(!vaultMigrated){
+        deviceId=await idbGet('sien-device-v1')||'';
+        if(deviceId)legacy=(await vaultReviews()).flatMap(d=>d.events);
+      }
+      const sent=pending(),events=[...legacy,...sent];
+      const packet=await vaultHost()({revision:vaultRevision,events});
+      const ack=new Set(packet.ack);
+      if(!packet.revision||sent.some(e=>!ack.has(e.id)))throw Error('볼트에서 전송 기록을 확인하고 있습니다.');
+      if(packet.p){
+        capture();await chain;
+        // The host already merged the acknowledged events in chronological order.
+        // Replaying an older local answer here could shadow a newer peer answer.
+        const merged=()=>S.merge(packet.p,[{schema:1,kind:'journal',deviceId:'local',sequence:0,events:pending().filter(e=>!ack.has(e.id))}],packet.blocked);
+        const data=merged();protectHistory(baseline,data.payload,packet);
+        if(packet.order){SienAnki.setImport(packet.order);SienAnkiUI.invalidate();}
+        await put(CACHE,data.payload);
+        capture();const latest=merged();
+        clock=Math.max(clock,packet.clock||0,latest.clock);
+        apply(latest.payload,latest.deleted);
+      }else if(packet.revision!==vaultRevision)throw Error('새 볼트 사본을 확인하고 있습니다.');
+      // Never clear grades arriving during encryption or a failed write.
+      for(const e of sent)if(localStorage.getItem(PENDING+e.id)===JSON.stringify(e))localStorage.removeItem(PENDING+e.id);
+      vaultRevision=packet.revision;vaultMigrated=true;vaultRetry=0;
+      setDirty(pendingCount()>0);setSyncStatusUI(pendingCount()?'pending':'synced');hideBanner('gist');
+      if(manual)toast('볼트에서 학습 기록을 확인했습니다.');
+      return true;
+    }catch(e){
+      vaultRetry=Date.now()+8000;setSyncStatusUI('pending');
+      if(manual||!vaultRevision)showBanner(htmlText(e.message||'기기에 저장됨 · 볼트 연결 대기'),false,'gist');
+      return false;
+    }finally{nextLiveAt=Date.now()+10000;}
+  }
   let activeSync=null;
   function sync(manual=false,passive=false){
     if(exitSync)return exitSync.then(()=>sync(manual,passive));
@@ -207,6 +258,7 @@
     activeSync=runSync(manual,passive).finally(()=>{activeSync=null;if(pendingCount()&&!autoBlocked)scheduleGistAutoSync();});return activeSync;
   }
   async function runSync(manual=false,passive=false){
+    if(vaultHost())return syncCards(manual);
     const cfg=getGistConfig();if(!cfg?.token||!cfg.gistId)return false;
     if(lastConfig&&(lastConfig.token!==cfg.token||lastConfig.gistId!==cfg.gistId)){autoBlocked=false;nextRetryAt=0;rateUntil=0;failures=0;fileCache.clear();metadataCache=null;remoteWriteUntil=0;}
     lastConfig={token:cfg.token,gistId:cfg.gistId};
@@ -267,6 +319,10 @@
   applyMergedGistData=p=>apply(p);
   scheduleGistAutoSync=function(delay=0){
     if(timer)clearTimeout(timer);timer=null;
+    if(vaultHost()){
+      if(document.visibilityState!=='hidden')timer=setTimeout(()=>{timer=null;void sync(false);},Math.max(250,delay,vaultRetry-Date.now()));
+      return;
+    }
     if(autoBlocked||document.visibilityState==='hidden')return;
     const cfg=getGistConfig();
     const until=cfg?.gistId?waitForRequest(cfg,pendingCount()>0):Math.max(nextRetryAt,rateUntil);
@@ -301,9 +357,12 @@
       if(window.SienHostConnection)await window.SienHostConnection;
       buildEngine();
       const cached=await idbGet(CACHE)||empty();
+      if(vaultHost()&&(cached.cards.length||cached.state.log.length||pendingCount())&&!await idbGet('sien-before-card-vault-v1')){
+        await put('sien-before-card-vault-v1',{cached,events:pending(),at:Date.now()});
+      }
       // Import a browser's pre-journal sessions once, at the oldest logical time.
       // Per-field clocks let later shared edits/deletions win over this migration.
-      if(!cached.learning){
+      if(!cached.learning&&(!vaultHost()||cached.cards.length)){
         const change={learning:SienData.delta(null,SienSessions.initialize())};
         const e={id:'migration-'+crypto.randomUUID(),at:1,change};localStorage.setItem(PENDING+e.id,JSON.stringify(e));
       }
@@ -311,7 +370,7 @@
       const config=getGistConfig();if(config?.gistId&&config.username){await loadFiles(config);const savedOrder=fileCache.get('sien-anki-order-v1.json');if(savedOrder)SienAnki.setImport(savedOrder.value);}
       if(translationAccount()&&window.SienTranslationHost?.exchange)
         window.dispatchEvent(new Event('sien-library-connected'));
-      if(getGistConfig()?.token)await sync(false);
+      if(vaultHost()||getGistConfig()?.token)await sync(false);
     }catch(e){error(e);}
   }};
   window.addEventListener('online',()=>{nextRetryAt=0;scheduleGistAutoSync(0);});
@@ -319,13 +378,16 @@
   // At most four metadata checks/minute per visible view. Web Locks and the
   // existing shared pacing still prevent overlapping requests across tabs.
   setInterval(()=>{
-    if(!ready||activeSync||exitSync||autoBlocked||document.visibilityState==='hidden'||navigator.onLine===false)return;
+    if(!ready||activeSync||exitSync||document.visibilityState==='hidden')return;
+    if(vaultHost()){if(Date.now()>=Math.max(nextLiveAt,vaultRetry))void sync(false,true);return;}
+    if(autoBlocked||navigator.onLine===false)return;
     const cfg=getGistConfig();if(!cfg?.token||!cfg.gistId)return;
     if(Date.now()>=Math.max(nextLiveAt,waitForRequest(cfg)))void sync(false,true);
   },1000);
   function leave(){
     try{
       capture();clearTimeout(timer);timer=null;
+      if(vaultHost()){if(pendingCount())void sync(false);return;}
       const cfg=getGistConfig();if(!cfg?.token||!cfg.gistId||!deviceId||autoBlocked)return;
       if(window.SienTranslationHost?.exchange)void vaultReviews();
       if(Date.now()<waitForRequest(cfg,true))return;
