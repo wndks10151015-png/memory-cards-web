@@ -2,7 +2,7 @@ import { folder, writeExpression, exampleSelection, movedOffset } from './sien-t
 import { installSuggestions } from './sien-translation-suggestions.js?v=20261216-7';
 import { createMeaningResolver, loadKorean } from './sien-translation-korean.js?v=20261217-3';
 import { openProgress } from './sien-translation-progress.js?v=20261216-2';
-import { createLibrary, studyDevice } from './sien-translation-library.js?v=20261217-8';
+import { createLibrary, studyDevice } from './sien-translation-library.js?v=20261217-11';
 import { captureSentence, choices, chooseVersion, collectPages, collectVaultPages, expandVaultPages, materialize, mergeRecords, validOriginal } from './sien-translation-records.js?v=20261217-9';
 import {
   normalize,
@@ -1594,21 +1594,22 @@ window.addEventListener('sien-translation-connected', () => {
 let libraryStatus = '', libraryTimer, libraryBusy = false, libraryPending = false;
 let libraryFresh = false, nextWrite = 0, initialLoad = true, opened = false, lastLibraryRead = 0;
 const libraryAccount = () => window.SienApp?.translationAccount?.();
-let nextBackup = 0, backupDue = false;
+
 const practicePace = cfg => window.SienNetwork.pacing(localStorage, cfg.gistId);
-const library = createLibrary({
-  keyStore: { get: k => window.idbGet(k), set: (k, v) => window.idbSet(k, v) },
+const makeLibrary = (account, external = false) => createLibrary({
+  keyStore: external ? undefined : { get: k => window.idbGet(k), set: (k, v) => window.idbSet(k, v) },
   writeAfter: cfg => practicePace(cfg).read().writeUntil,
   onWrite: response => {
     const cfg = libraryAccount();
     if (cfg) practicePace(cfg).deferWrite(window.SienNetwork.writeWindow(response.headers));
   },
-  account: libraryAccount,
+  account,
   request: (...args) => window.SienNetwork.request(...args),
   headers: (token) => window.gistHeaders(token),
   storage: localStorage,
   cooldown: (...args) => window.SienNetwork.cooldown(...args),
 });
+const library = makeLibrary(libraryAccount);
 async function acceptBook(descriptor, rows) {
   if (storageWarning || state.books.some(b => b.id === descriptor.id)) return;
   await cacheBook(descriptor.id, rows);
@@ -1714,6 +1715,39 @@ function queueLibrary(delay = 0, fresh = false) {
   if (libraryBusy) { libraryPending = true; return; }
   libraryTimer = setTimeout(syncLibrary, Math.max(delay, nextWrite - Date.now()));
 }
+function practiceOptions(vault = true, fresh = false) {
+    const b = book();
+    return {
+      books: state.books.slice(1).map(({ id, category, title, count, start }) => ({ id, category, title, count, start })),
+      position: b.id === 'sample' && !b.stamp ? null : { id: b.id, at: b.at || 0, stamp: b.stamp || 1 },
+      study: { hasData: hasRecords, merge: (pages, writer) => mergeStudy(pages, writer, vault) },
+      pairs: item => samples.slice(item.start, item.start + item.count),
+      accept: acceptBook, receive: receivePosition, fresh,
+    };
+  }
+// Called exclusively by an explicit Obsidian browser-exchange request.
+// Use a separate client so a browser key never replaces the vault key.
+export async function exchangeBrowser(connection) {
+  await ready;
+  const sameAccount = () => {
+    const current = libraryAccount();
+    if (!connection?.token || !current || current.gistId !== connection.gistId ||
+        current.username.toLowerCase() !== connection.username.toLowerCase()) throw Error('학습 계정 확인 대기');
+    return connection;
+  };
+  const exchange = window.SienTranslationHost?.exchange;
+  if (!exchange?.localOnly || storageWarning) throw Error('볼트 연결 대기');
+  await navigator.locks.request('sien-translation-library-v1', async () => {
+    const transfer = async () => {
+      sameAccount();
+      if (writing || storageWarning || await library.local(practiceOptions(true,true), exchange) === null || deferredMerge)
+        throw Error('입력을 마친 뒤 다시 시도하세요.');
+    };
+    await transfer();
+    await makeLibrary(sameAccount,true).sync(practiceOptions(false,true));
+    await transfer();
+  });
+}
 async function syncLibrary() {
   if (libraryBusy || !libraryAccount() || storageWarning) return;
   libraryBusy = true;
@@ -1725,48 +1759,17 @@ async function syncLibrary() {
   try {
     await navigator.locks.request('sien-translation-library-v1', async () => {
       if (storageWarning || !libraryAccount()) return;
-      const options = (vault = true) => {
-        const b = book();
-        return {
-          books: state.books.slice(1).map(({ id, category, title, count, start }) => ({ id, category, title, count, start })),
-          position: b.id === 'sample' && !b.stamp ? null : { id: b.id, at: b.at || 0, stamp: b.stamp || 1 },
-          study: { hasData: hasRecords, merge: (pages, writer) => mergeStudy(pages, writer, vault) },
-          pairs: item => samples.slice(item.start, item.start + item.count),
-          accept: acceptBook, receive: receivePosition, fresh,
-        };
-      };
       const exchange = window.SienTranslationHost?.exchange;
-      let local = null;
-      if (exchange) {
-        try { local = await library.local(options(), exchange); }
-        catch { local = null; }
-      }
-      if (local) backupDue = true;
-      // Local writes and reads never wait for a cloud quota or a retry timer.
-      if (local === null || Date.now() >= nextBackup || fresh) {
-        try {
-          const uploaded = await library.sync(options(false));
-          if (local === null && !exchange && uploaded) nextWrite = Date.now() + 4500;
-          backupDue = false;
-          nextBackup = Date.now() + (uploaded ? 360000 : 60000);
-        } catch (err) {
-          if (local === null && exchange) {
-            // A first authenticated read can cache the key even if PATCH failed.
-            try { local = await library.local(options(), exchange); } catch {}
-          }
-          if (local === null || err.message?.includes('연결 계정이 달라')) throw err;
-          backupDue = true;
-          nextBackup = Math.max(Date.now() + 60000, err.retryAt || 0);
-        }
-        if (exchange && !backupDue) {
-          // Also seed a new device from its existing cloud history.
-          try { local = await library.local(options(), exchange); } catch { local = null; }
-        }
-      }
-      if (local !== null) {
+      if (exchange || window.SienHostConnection) {
+        if (!exchange || await library.local(practiceOptions(true,fresh), exchange) === null)
+          throw Error('볼트 연결 대기');
         nextWrite = 0;
-        libraryStatus = backupDue ? '볼트 저장 완료 · GitHub 백업 대기' : '볼트 저장 완료';
-      } else libraryStatus = exchange ? 'GitHub 동기화 완료 · 볼트 연결 대기' : '연습 기록 동기화 완료';
+        libraryStatus = '볼트 저장 완료';
+        return;
+      }
+      const uploaded = await library.sync(practiceOptions(false,fresh));
+      if (uploaded) nextWrite = Date.now() + 4500;
+      libraryStatus = '연습 기록 동기화 완료';
     });
     initialLoad = false;
     lastLibraryRead = Date.now();
@@ -1775,7 +1778,7 @@ async function syncLibrary() {
     else if (libraryPending) libraryStatus = '연습 기록 동기화 대기';
   } catch (error) {
     libraryStatus = error.message?.includes('연결 계정이 달라') ? error.message : '연습 기록 동기화 대기 · 이 기기에 보관 중';
-    retry = Math.max(60000, (error.retryAt || 0) - Date.now());
+    retry = Math.max(window.SienTranslationHost?.exchange ? 8000 : 60000, (error.retryAt || 0) - Date.now());
   } finally {
     libraryBusy = false;
     warn();
@@ -1849,8 +1852,8 @@ window.addEventListener('online', () => {
 });
 setInterval(() => {
   if (document.visibilityState === 'visible' && !libraryBusy && !storageWarning && !libraryPending &&
-      ((backupDue && Date.now() >= nextBackup) || (host.closest('.scr')?.classList.contains('on') &&
-        Date.now() - lastLibraryRead > (window.SienTranslationHost?.exchange ? 12000 : 40000)))) queueLibrary();
+      (host.closest('.scr')?.classList.contains('on') &&
+        Date.now() - lastLibraryRead > (window.SienTranslationHost?.exchange ? 12000 : 40000))) queueLibrary();
 }, 15000);
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'hidden' && libraryStatus.includes('대기') && libraryAccount() && !libraryBusy) {

@@ -70,7 +70,7 @@ export function studyDevice(storage) {
 // a credential is written to the vault. Cold devices bootstrap via GitHub.
 export async function vaultReplica({ account, storage, exchange, keyStore }) {
   const cfg = account();
-  check(cfg?.token && cfg.username && gistPattern.test(cfg.gistId));
+  check((exchange.localOnly || cfg?.token) && cfg?.username && gistPattern.test(cfg.gistId));
   const owner = cfg.username.toLowerCase(), gistId = cfg.gistId;
   const scope = await hash('translation-library-v1/' + owner + '/' + gistId);
   function connected() {
@@ -78,7 +78,18 @@ export async function vaultReplica({ account, storage, exchange, keyStore }) {
     check(active?.token === cfg.token && active.gistId === gistId && active.username.toLowerCase() === owner &&
       storage.getItem('sien-translation-owner-v1') === scope);
   }
-  const keys = await keyStore.get('sien-vault-keys-v1:' + scope);
+  let keys;
+  if (exchange.localOnly) {
+    const ownerKey = 'sien-translation-owner-v1';
+    if (storage.getItem(ownerKey) && storage.getItem(ownerKey) !== scope)
+      throw Error('기존 자료와 연결 계정이 달라 동기화를 보류했습니다.');
+    const info = await exchange({ op: 'practiceKey', owner, gistId });
+    check(info && unbase(info.key).length === 32 && await hash(info.key) === info.tag);
+    const key = await crypto.subtle.importKey('raw', unbase(info.key), 'AES-GCM', false, ['encrypt', 'decrypt']);
+    check(!storage.getItem(ownerKey) || storage.getItem(ownerKey) === scope);
+    storage.setItem(ownerKey, scope);
+    keys = new Map([[info.tag, key]]);
+  } else keys = await keyStore.get('sien-vault-keys-v1:' + scope);
   if (!keys?.size) return null;
   connected();
   const [tag, key] = keys.entries().next().value;
@@ -231,7 +242,7 @@ export function createLibrary({ account, request, headers, storage, cooldown, ke
       const delay = gate.read();
       const until = writeAfter?.(cfg) || 0;
       if (method === 'PATCH' && until > Date.now())
-        throw Object.assign(Error('GitHub 백업 대기'), { retryAt: until, deferred: true });
+        throw Object.assign(Error('외부 브라우저 연결 대기'), { retryAt: until, deferred: true });
       if (delay && !(method === 'GET' && delay.rate?.resource === 'gist_update' && delay.rate.kind === 'primary')) throw Object.assign(Error('요청 제한'), { retryAt: delay.until });
       try {
         const options = { method, cache: 'no-store', redirect: 'error', headers: headers(cfg.token) };

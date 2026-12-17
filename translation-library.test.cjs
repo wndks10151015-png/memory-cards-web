@@ -177,3 +177,36 @@ test('Gist budget preserves a reserve and respects the server clock until the re
   assert(writeWindow(limits(80),100)<writeWindow(limits(40),100));
   assert.equal(writeWindow(new Headers(),100),0);
 });
+
+test('Syncthing material and practice use only the vault key, including a fresh tokenless peer',async()=>{
+  const f=fixture(),a=f.device(),b=f.device(),vault=new Map();
+  const key=crypto.randomBytes(32).toString('base64');
+  const tag=crypto.createHash('sha256').update(key).digest('hex');
+  const exchange=async q=>{
+    assert(!q.token);
+    if(q.op==='practiceKey')return {key,tag};
+    if(q.op==='list')return [...vault.keys()];
+    if(q.op==='read')return vault.get(q.name);
+    assert.equal(q.op,'put');assert.equal(q.previous,vault.get(q.name));vault.set(q.name,q.content);return true;
+  };
+  exchange.localOnly=true;
+  f.cfg.token='';
+  const id=a.add('개인 소설',13579);
+  const study={merge:(pages,device)=>[{book:id,device,page:0,items:[[3,'draft','초안'],[3,'form',{memo:'메모'}]]}]};
+  await a.replica(exchange,{id,at:7,stamp:8},study);
+  let docs;
+  await b.replica(exchange,null,{merge:pages=>{docs=pages;return [];}});
+  assert.equal(b.items.get(id).length,13579);
+  assert.equal(b.points.at(-1).at,7);assert.equal(docs[0].items[1][2].memo,'메모');
+  assert.equal(f.calls.length,0);
+  assert(!JSON.stringify([...vault]).includes('초안'));
+  const previous=JSON.stringify([...vault]);
+  f.cfg.gistId='b'.repeat(32);
+  await assert.rejects(a.replica(exchange));assert.equal(JSON.stringify([...vault]),previous);
+  f.cfg.gistId='a'.repeat(32);
+  const noKey=Object.assign(async()=>null,{localOnly:true});
+  await assert.rejects(a.replica(noKey));assert.equal(f.calls.length,0);
+  f.cfg.token='fixture';await a.sync();
+  assert(f.calls.length>0);const count=f.calls.length;
+  await a.replica(exchange);assert.equal(f.calls.length,count);
+});

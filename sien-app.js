@@ -113,7 +113,7 @@
     if(!exchange||!deviceId||!translationAccount()||!navigator.locks)return [];
     try{
       return await navigator.locks.request('sien-vault-reviews-v1',async()=>{
-        const {syncVaultReviews}=await import('./sien-translation-library.js?v=20261217-8');
+        const {syncVaultReviews}=await import('./sien-translation-library.js?v=20261217-11');
         return await syncVaultReviews({account:translationAccount,exchange,storage:localStorage,
           keyStore:{get:idbGet}},S,deviceId,pending())||[];
       });
@@ -124,6 +124,7 @@
     clearTimeout(replicaTimer);replicaTimer=setTimeout(()=>void vaultReviews(),350);
   }
   function translationAccount(){
+    if(window.SienTranslationHost?.localOnly)return window.sienAccountMismatch?undefined:window.SienTranslationHost.account;
     const cfg=getGistConfig();
     if(window.SienTranslationHost?.exchange && cfg?.token && cfg.token===hostAccount?.token &&
       cfg.gistId===hostAccount.gistId && cfg.username===hostAccount.username)return cfg;
@@ -221,7 +222,7 @@
       let legacy=[];
       if(!vaultMigrated){
         deviceId=await idbGet('sien-device-v1')||'';
-        if(deviceId)legacy=(await vaultReviews()).flatMap(d=>d.events);
+        if(deviceId&&!window.SienTranslationHost.localOnly)legacy=(await vaultReviews()).flatMap(d=>d.events);
       }
       const sent=pending(),events=[...legacy,...sent];
       const packet=await vaultHost()({revision:vaultRevision,events});
@@ -259,6 +260,7 @@
   }
   async function runSync(manual=false,passive=false){
     if(vaultHost())return syncCards(manual);
+    if(window.SienHostConnection)return false;
     const cfg=getGistConfig();if(!cfg?.token||!cfg.gistId)return false;
     if(lastConfig&&(lastConfig.token!==cfg.token||lastConfig.gistId!==cfg.gistId)){autoBlocked=false;nextRetryAt=0;rateUntil=0;failures=0;fileCache.clear();metadataCache=null;remoteWriteUntil=0;}
     lastConfig={token:cfg.token,gistId:cfg.gistId};
@@ -323,7 +325,7 @@
       if(document.visibilityState!=='hidden')timer=setTimeout(()=>{timer=null;void sync(false);},Math.max(250,delay,vaultRetry-Date.now()));
       return;
     }
-    if(autoBlocked||document.visibilityState==='hidden')return;
+    if(window.SienHostConnection||autoBlocked||document.visibilityState==='hidden')return;
     const cfg=getGistConfig();
     const until=cfg?.gistId?waitForRequest(cfg,pendingCount()>0):Math.max(nextRetryAt,rateUntil);
     const wait=Math.max(delay,until-Date.now(),0);
@@ -380,7 +382,7 @@
   setInterval(()=>{
     if(!ready||activeSync||exitSync||document.visibilityState==='hidden')return;
     if(vaultHost()){if(Date.now()>=Math.max(nextLiveAt,vaultRetry))void sync(false,true);return;}
-    if(autoBlocked||navigator.onLine===false)return;
+    if(window.SienHostConnection||autoBlocked||navigator.onLine===false)return;
     const cfg=getGistConfig();if(!cfg?.token||!cfg.gistId)return;
     if(Date.now()>=Math.max(nextLiveAt,waitForRequest(cfg)))void sync(false,true);
   },1000);
@@ -388,6 +390,7 @@
     try{
       capture();clearTimeout(timer);timer=null;
       if(vaultHost()){if(pendingCount())void sync(false);return;}
+      if(window.SienHostConnection)return;
       const cfg=getGistConfig();if(!cfg?.token||!cfg.gistId||!deviceId||autoBlocked)return;
       if(window.SienTranslationHost?.exchange)void vaultReviews();
       if(Date.now()<waitForRequest(cfg,true))return;

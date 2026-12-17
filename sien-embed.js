@@ -5,6 +5,8 @@
   function connectNotes(event,data){
     if(data.translationNotes!==connectionRequest||!['app://obsidian.md','capacitor://localhost','http://localhost','https://localhost'].includes(event.origin))return;
     window.SienTranslationHost={
+      localOnly:data.localOnly===true,
+      account:data.localOnly===true?data.localAccount:null,
       cards:data.cardVault===true?query=>new Promise((resolve,reject)=>{
         const requestId=crypto.randomUUID();
         const timer=setTimeout(()=>{exchanges.delete(requestId);reject(Error('볼트 응답 지연'));},90000);
@@ -21,7 +23,7 @@
           clearTimeout(timer);
           if(d.ok)resolve(d.value);else reject(Error('볼트 기록을 확인하지 못했습니다.'));
         });
-        parent.postMessage({type:'sien-vault-exchange',session:connectionRequest,requestId,query},event.origin);
+        parent.postMessage({type:'sien-vault-exchange',session:connectionRequest,requestId,query:data.localOnly?{...query,version:2}:query},event.origin);
       }):null,
       dictionary:data.translationDictionary===true,
       checkTitles(items){
@@ -44,6 +46,14 @@
         });
       },
     };
+    if(data.localOnly){
+      const h=window.SienTranslationHost;
+      if(h.exchange)h.exchange.localOnly=true;
+      const cfg=getGistConfig(),a=h.account;
+      if(a&&(cfg?.gistId&&cfg.gistId!==a.gistId||cfg?.username&&cfg.username.toLowerCase()!==a.username.toLowerCase()))window.sienAccountMismatch=true;
+      finishConnection();
+      if(window.sienBootComplete&&a&&!window.sienAccountMismatch)window.dispatchEvent(new Event('sien-library-connected'));
+    }
     if(data.cardVault&&navigator.serviceWorker&&!window.sienVaultShell){
       window.sienVaultShell=navigator.serviceWorker.register('./sien-vault-worker.js',{scope:'./?embedded=obsidian',updateViaCache:'none'}).catch(()=>null);
     }
@@ -128,7 +138,22 @@
       if(done){saves.delete(d.requestId);done(d)}
       return;
     }
-    if(d?.type==='sien-study-connection'){await receiveConnection(d);return;}
+    if(d?.type==='sien-browser-exchange'&&d.session===connectionRequest&&window.SienTranslationHost?.localOnly){
+      let ok=false;
+      try{
+        if(window.sienAccountMismatch||!window.sienBootComplete)throw Error('학습 기록 확인 대기');
+        if(d.action==='prepare'){
+          ok=!!(await SienApp.sync())&&!Object.keys(localStorage).some(k=>k.startsWith('sien-pending-v1:'));
+        }else if(d.action==='practice'){
+          const m=await import('./sien-translation.js?v=20261217-11');
+          await m.exchangeBrowser(d.connection);
+          ok=!!(await SienApp.sync());
+        }
+      }catch{}
+      parent.postMessage({type:'sien-browser-result',session:connectionRequest,requestId:d.requestId,ok},event.origin);
+      return;
+    }
+    if(d?.type==='sien-study-connection'&&!window.SienTranslationHost?.localOnly){await receiveConnection(d);return;}
     if(d?.type==='sien-translation-titles'&&d.session===connectionRequest&&Array.isArray(d.items)){
       window.dispatchEvent(new CustomEvent('sien-translation-titles',{detail:d.items}));return;
     }
