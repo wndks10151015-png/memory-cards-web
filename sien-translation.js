@@ -1,4 +1,4 @@
-import { folder, writeExpression } from './sien-translation-vault.js?v=20261216-6';
+import { folder, writeExpression, exampleSelection } from './sien-translation-vault.js?v=20261217-5';
 import { installSuggestions } from './sien-translation-suggestions.js?v=20261216-7';
 import { createMeaningResolver, loadKorean } from './sien-translation-korean.js?v=20261217-3';
 import { openProgress } from './sien-translation-progress.js?v=20261216-2';
@@ -915,10 +915,11 @@ function composer() {
     f.learn = $('learn').value;
     const t = f.learn.trim(),
       texts = values(state.index);
-    if (t && t === f.mine) f.keep = 'mine';
-    else if (t && t === f.pub) f.keep = 'pub';
-    else if (t && texts[2].includes(t)) f.keep = 'pub';
-    else if (t && texts[1].includes(t)) f.keep = 'mine';
+    // Editing the dictionary gloss must not silently change a chosen example.
+    if (!f.mine && !f.pub && t) {
+      if (texts[2].includes(t)) f.keep = 'pub';
+      else if (texts[1].includes(t)) f.keep = 'mine';
+    }
     refresh();
   };
   $('word').oninput = () => {
@@ -993,13 +994,13 @@ function candidate() {
 }
 function refresh(skip = -1) {
   const { e, same, error, info } = candidate();
-  const both = e.mine && e.pub && e.mine !== e.pub;
+  const both = e.mine && e.pub;
   $('choices').hidden = !both;
   for (const [id, k] of [
     ['own', 'mine'],
     ['theirs', 'pub'],
   ]) {
-    const chosen = e.keep === k && e.learn === selectedMeaning(e, k, values(state.index));
+    const chosen = e.keep === k;
     $(id).setAttribute('aria-pressed', String(chosen));
     $(id).innerHTML =
       '<small>' +
@@ -1403,35 +1404,20 @@ async function writeFolder(expression) {
 function expressionPacket(entry) {
   const i = entry.i,
     b = book(i);
-  // Only the selected note receives its memo and compared phrases, never the full draft.
-  const items = entriesFor(i).slice();
-  const at = items.findIndex((e) => e.id === entry.id);
-  if (at < 0) items.push(entry);
-  else items[at] = entry;
+  const selection = exampleSelection(entry, entriesFor(i), state.rows[i].draft, samples[i][1]);
   return {
     id: b.id,
     number: ordinal(i),
     category: b.category,
     title: b.title,
     original: samples[i][0],
-    published: samples[i][1],
+    ...selection,
     target: entry.word,
     annotation: {
       id: entry.id, text: entry.memo || '', kind: entry.kind ? kinds[entry.kind] : '',
       ...(entry.mine && entry.pub && entry.mine !== entry.pub ? { mine:entry.mine, pub:entry.pub } : {}),
     },
     keepLevel: entry.keepLevel === true,
-    items: items.map(({ word, jp, pub, learn, part, reading, level, created, offsets }) => ({
-      word,
-      jp,
-      pub,
-      learn,
-      part: word === entry.word ? entry.part : part,
-      reading: word === entry.word ? entry.reading : reading,
-      level: word === entry.word ? entry.level : level,
-      created,
-      offsets: [offsets[0], -1, offsets[2]],
-    })),
   };
 }
 let writing = false,

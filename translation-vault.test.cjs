@@ -1,6 +1,63 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const lib = import('./sien-translation-vault.js');
+const entry = (word, keep, mine, pub, offsets) => ({
+  id:crypto.randomUUID(), word, jp:word, keep, mine, pub, learn:mine, offsets, created:'2026-12-17',
+});
+test('own sentence and its selected occurrence stay together, even with a different gloss',async()=>{
+  const {exampleSelection,writeExpression}=await lib,db=storage();
+  const e=entry('数','mine','수많은','무수한',[2,4,0]);
+  e.learn='수많다';
+  const packet=saved=>({...row(),target:e.word,original:'数と数',...exampleSelection(e,saved,'수많은 수많은 건물.\n좋은 날.','무수한 건물.')});
+  await writeExpression(packet([]),db);
+  const text=db.files.get('일본어/数.md');
+  assert.match(text,/数と\[\[数\]\]\n>수많은 ==수많은== 건물\.\n>좋은 날\./);
+  assert.match(text,/  - 수많다/);
+  assert(!text.includes('무수한'));
+  assert.equal((await writeExpression(packet([e]),db)).changed,0);
+  assert.throws(()=>exampleSelection(e,[e],'','무수한 건물.'));
+  assert.equal(e.pub,'무수한');
+  assert.deepEqual(e.offsets,[2,4,0]);
+});
+test('same Korean phrase preserves the chosen source and permits an exact, reversible switch',async()=>{
+  const {exampleSelection,writeExpression}=await lib,db=storage();
+  const pub=entry('雨','pub','비','비',[0,3,0]),mine={...pub,keep:'mine'};
+  const packet=(e,old)=>({...row(),...exampleSelection(e,old,'아침에 비가 왔다.','비 오는 날')});
+  await writeExpression(packet(pub,[]),db);
+  const path='일본어/雨.md',first=db.files.get(path);
+  assert(first.includes('>==비== 오는 날'));
+  assert(!JSON.stringify(packet(pub,[])).includes('아침에'));
+  db.files.set(path,first.replace('오는 날','오는 저녁'));
+  await assert.rejects(writeExpression(packet(mine,[pub]),db));
+  assert(db.files.get(path).includes('오는 저녁'));
+  db.files.set(path,first.replaceAll('\n','\r\n'));
+  await writeExpression(packet(mine,[pub]),db);
+  assert(db.files.get(path).includes('>아침에 ==비==가 왔다.\r\n'));
+  assert.equal((await writeExpression(packet(mine,[pub]),db)).changed,0);
+  await writeExpression(packet(pub,[mine]),db);
+  assert.equal(db.files.get(path),first.replaceAll('\n','\r\n'));
+});
+test('different sources do not overwrite one another, including switches of a shared owner',async()=>{
+  const {exampleSelection,writeExpression}=await lib,db=storage();
+  const a=entry('雨','mine','빗속','비',[0,0,0]);
+  const b=entry('日','mine','하루','날',[2,4,5]);
+  const c=entry('星','pub','별빛','별',[4,7,7]);
+  const save=(e,old)=>writeExpression({...row(),original:'雨の日に星',target:e.word,
+    ...exampleSelection(e,old,'빗속의 하루. 별빛.','비 오는 날. 별.')},db);
+  const text=e=>db.files.get('일본어/'+e.word+'.md');
+  await save(a,[]); await save(b,[a]); await save(c,[a,b]);
+  assert(text(a).includes('>==빗속==의 ==하루==. 별빛.'));
+  assert(text(b).includes('![[雨#^'));
+  assert(text(c).includes('>비 오는 날. ==별==.'));
+  const switched={...a,keep:'pub'};
+  await save(switched,[a,b,c]);
+  assert(text(a).includes('>==비== 오는 날. ==별==.'));
+  assert(text(b).includes('>빗속의 ==하루==. 별빛.'));
+  assert(!text(b).includes('![[雨#^'));
+  assert(!text(c).includes('빗속'));
+  assert(text(c).includes('![[雨#^'));
+  assert.equal((await save(switched,[switched,b,c])).changed,0);
+});
 const row = () => ({
   id: 'sample',
   number: 2,

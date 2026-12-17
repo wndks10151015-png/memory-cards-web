@@ -83,7 +83,36 @@ function annotate(body, item, nl) {
   }
   return next.length ? append(body,next.join(nl),nl) : body;
 }
-export function prepareSave(input) {
+// The original bridge calls its Korean sentence/selection slots published
+// and pub. Project the chosen translation into those slots together with
+// its own offsets. Do not change the stored publication or the user's draft.
+export function exampleSelection(entry, saved, draft, published) {
+  const mine = e => e.keep === 'mine';
+  const index = saved.findIndex(e => e.id === entry.id);
+  const old = saved[index];
+  const current = saved.slice();
+  if (index < 0) current.push(entry);
+  else current[index] = entry;
+  function side(group, choice) {
+    const own = mine(choice);
+    if (own && !draft?.trim()) throw Error('내 번역을 찾을 수 없어 저장을 멈췄습니다. 초안을 확인해 주세요.');
+    return {
+      published: own ? draft : published,
+      items: group.filter(e => mine(e) === own).map(e => ({
+        word:e.word, jp:e.jp, pub:own ? e.mine : e.pub, learn:e.learn,
+        part:e.word === choice.word ? choice.part : e.part,
+        reading:e.word === choice.word ? choice.reading : e.reading,
+        level:e.word === choice.word ? choice.level : e.level,
+        created:e.created, offsets:[e.offsets[0], -1, e.offsets[own ? 1 : 2]],
+      })),
+    };
+  }
+  const result = side(current, entry);
+  if (old && old.word === entry.word && mine(old) !== mine(entry)) result.previous = side(saved, old);
+  return result;
+}
+
+function plansFor(input, all = false) {
   check(input && Array.isArray(input.items) && input.items.length > 0 && input.items.length <= 128);
   const ordinal = input.number;
   check(Number.isSafeInteger(ordinal) && ordinal > 0 && ordinal <= 10000000);
@@ -98,7 +127,8 @@ export function prepareSave(input) {
   const entries = input.items.map(validateItem);
   const target = field(input.target, 100, true);
   const owner = entries[0].word;
-  const groups = unique([owner, target]).map((word) => entries.filter((e) => e.word === word));
+  const words = all ? entries.map(e => e.word) : [owner, target];
+  const groups = unique(words).map((word) => entries.filter((e) => e.word === word));
   check(groups.every((g) => g.length > 0));
   check(!entries.some((e) => e.word !== owner && normalize(e.word) === normalize(owner)));
   const notes = buildNotes({ entries, groups, book: () => b, samples, bounds, resolveMeta: (e) => e });
@@ -131,6 +161,40 @@ export function prepareSave(input) {
       },
     };
   });
+}
+
+export function prepareSave(input) {
+  const plans = plansFor(input);
+  if (!input.previous) return plans;
+  // On a change of side, reconstruct the *old* generated block from
+  // structured fields. Never treat caller-supplied Markdown as editable.
+  const old = { ...input, items:input.previous.items, published:input.previous.published, annotation:null };
+  const before = plansFor(old, true);
+  const target = plans.at(-1);
+  const previous = before.find(p => p.name === target.name);
+  check(previous && old.items.filter(e => e.word === input.target).length === 1);
+  target.previous = previous.example;
+  const remaining = old.items.filter(e => e.word !== input.target);
+  // Moving the first expression can change who holds the example on
+  // either side. Only update exact generated blocks and references.
+  const changes = [];
+  function relink(priorPlans, nextPlans) {
+    for (const plan of nextPlans) {
+      const prior = priorPlans.find(p => p.name === plan.name);
+      check(prior && ![...plans,...changes].some(p => normalize(p.name) === normalize(plan.name)));
+      if (prior.example === plan.example) continue;
+      changes.push({ ...plan, previous:prior.example, existingOnly:true, add:{ 뜻:[], 출처:[] } });
+    }
+  }
+  if (remaining.length) {
+    relink(before, plansFor({ ...old, items:remaining, target:remaining[0].word }, true));
+  }
+  if (target.owner && input.items.length > 1) {
+    const rest = input.items.slice(1);
+    relink(plansFor({ ...input, items:rest, target:rest[0].word, annotation:null }, true),
+      plansFor(input,true).slice(1));
+  }
+  return [...changes, ...plans];
 }
 function protect() {
   throw Error('기존 노트의 속성이나 예문을 안전하게 합칠 수 없어 변경하지 않았습니다.');
@@ -205,6 +269,7 @@ function extend(lines, key, values) {
   }
 }
 export function mergeNote(prior, plan) {
+  if (prior === null && plan.existingOnly) protect();
   if (prior === null) return plan.text;
   if (typeof prior !== 'string') protect();
   const match = prior.match(/^(\uFEFF?---)(\r?\n)([\s\S]*?)\r?\n---(\r?\n|$)([\s\S]*)$/);
@@ -215,7 +280,22 @@ export function mergeNote(prior, plan) {
   for (const [key, values] of Object.entries(plan.add)) extend(lines, key, values);
   const next = plan.example.replaceAll('\n', nl);
   let result = body;
-  if (plan.owner) {
+  if (plan.previous) {
+    const last = plan.previous.replaceAll('\n', nl);
+    const framed = nl + body + nl;
+    const oldLine = nl + last + nl, newLine = nl + next + nl;
+    const at = framed.indexOf(oldLine);
+    const blockId = (plan.owner ? next : last).split(nl).at(-1);
+    if (blockId.startsWith('^')) {
+      const ids = body.split(nl).filter(line => line.trimEnd().endsWith(blockId));
+      const expected = at >= 0 ? last : next;
+      if (ids.length !== Number(expected.endsWith(blockId))) protect();
+    }
+    if (at >= 0) {
+      if (at !== framed.lastIndexOf(oldLine) || (last !== next && framed.includes(newLine))) protect();
+      result = (framed.slice(0, at) + newLine + framed.slice(at + oldLine.length)).slice(nl.length, -nl.length);
+    } else if (!framed.includes(newLine) || framed.indexOf(newLine) !== framed.lastIndexOf(newLine)) protect();
+  } else if (plan.owner) {
     const id = next.split(nl).at(-1);
     const parts = body.split(nl),
       hits = parts.map((s, n) => (s === id ? n : -1)).filter((n) => n !== -1);
@@ -260,6 +340,7 @@ export async function writeExpression(input, adapter) {
       changes.push({ plan, prior, next });
     }
   }
+  changes.sort((a,b) => Number(b.plan.owner) - Number(a.plan.owner));
   for (const change of changes) await adapter.write(change);
   return { path: folder + '/' + input.target + '.md', changed: changes.length, ...(input.annotation && { annotated:true }) };
 }
