@@ -2,6 +2,31 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const helpers = import('./sien-translation-notes.js');
 
+test('a selected Korean verb before 시작 keeps its exact span but suggests the dictionary form', async () => {
+  const { selectedMeaning } = await helpers;
+  const f = { jp:'翳り', pub:'기울기', mine:'저물기', offsets:[2,3,3] };
+  const lines = ['陽は翳り始めていた。','해는 저물기 시작했다.','해가 기울기 시작했다.'];
+  assert.equal(selectedMeaning(f, 'pub', lines), '기울다');
+  assert.equal(selectedMeaning(f, 'mine', lines), '저물다');
+  assert.equal(f.pub, '기울기');
+  assert.deepEqual(f.offsets, [2,3,3]);
+  assert.equal(selectedMeaning({jp:'読み',pub:'읽기',offsets:[-1,-1,-1]},'pub',
+    ['読みはじめた。','','읽기 시작했어요.']), '읽다');
+});
+
+test('form suggestions leave nouns and ambiguous locations untouched', async () => {
+  const { selectedMeaning } = await helpers;
+  const form = {jp:'傾き', pub:'기울기',offsets:[-1,-1,-1]};
+  assert.equal(selectedMeaning(form, 'pub', ['傾きが大きい。','','기울기가 크다.']), '기울기');
+  assert.equal(selectedMeaning({...form,jp:'試合',pub:'경기'}, 'pub', ['試合開始。','','경기 시작.']), '경기');
+  const lines = ['翳り、再び翳り始めた。','','기울기, 다시 기울기 시작했다.'];
+  const each = (jp,ko) => selectedMeaning({...form,jp:'翳り',offsets:[jp,-1,ko]}, 'pub', lines);
+  assert.equal(each(-1,-1), '기울기');
+  assert.equal(each(0,lines[2].lastIndexOf('기울기')), '기울기');
+  assert.equal(each(lines[0].lastIndexOf('翳り'),0), '기울기');
+  assert.equal(each(lines[0].lastIndexOf('翳り'),lines[2].lastIndexOf('기울기')), '기울다');
+});
+
 test('reads Japanese and Korean pairs, preserving multiline callouts and wiki link aliases', async () => {
   const { parseBook } = await helpers;
   const raw =

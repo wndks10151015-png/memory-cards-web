@@ -10,9 +10,10 @@ import {
   parseBook,
   sourceFrom,
   sourceList,
+  selectedMeaning,
   utf8,
   exampleId,
-} from './sien-translation-notes.js?v=20261216-5';
+} from './sien-translation-notes.js?v=20261217-2';
 // Loaded once by the existing study menu. Documents and drafts stay out of the card sync payload.
 const host = document.getElementById('translationRoot');
 const root = host.attachShadow({ mode: 'open' });
@@ -766,16 +767,18 @@ function resolveMeta(f) {
     ),
   };
 }
-function pickTranslation(key, val, offset = -1, skip = -1) {
+function pickTranslation(key, val, offset = -1, skip = -1, choose = false) {
   const f = row().form;
+  const lines = values(state.index);
+  const auto = choose || !f.learn || f.learn === selectedMeaning(f, f.keep, lines);
   f[key] = val;
   f.offsets[names.indexOf(key)] = offset;
   if (val.trim()) {
     f.keep = key;
-    f.learn = val.trim();
+    if (auto) f.learn = selectedMeaning(f, key, lines);
   } else if (f.keep === key) {
     f.keep = key === 'pub' ? 'mine' : 'pub';
-    f.learn = f[f.keep];
+    if (auto) f.learn = selectedMeaning(f, f.keep, lines);
   }
   $(key).value = val;
   $('learn').value = f.learn;
@@ -794,12 +797,15 @@ function updateField(j, value, offset = -1, skip = -1) {
     return;
   }
   const previous = f.jp;
+  const lines = values(state.index);
+  const auto = f.learn === selectedMeaning(f, f.keep, lines);
   if (!f.word || f.word === previous) {
     f.word = value;
     delete f.customTitle;
   }
   f.jp = value;
   f.offsets[0] = offset;
+  if (auto) $('learn').value = f.learn = selectedMeaning(f, f.keep, lines);
   if (previous !== value) {
     delete f.part;
     delete f.level;
@@ -897,7 +903,7 @@ function composer() {
     ['own', 'mine'],
     ['theirs', 'pub'],
   ])
-    $(id).onclick = () => pickTranslation(k, f[k], f.offsets[names.indexOf(k)]);
+    $(id).onclick = () => pickTranslation(k, f[k], f.offsets[names.indexOf(k)], -1, true);
   $('reset').onclick = () => {
     row().form = blank();
     composer();
@@ -920,7 +926,16 @@ function candidate() {
   for (const key of names) e[key] = e[key].trim();
   const same = (byWord.get(normalize(e.word)) ?? []).filter((g) => g.id !== e.edit);
   if (same.length) e.word = same[0].word;
-  const duplicate = same.find((g) => g.i === e.i && g.jp === e.jp && g.learn === e.learn);
+  // The stored word can already be the lemma while the new selection is
+  // still the surface form. Catch this before sending another vault write.
+  const duplicate = entriesFor(e.i).some((g) => {
+    if (g.id === e.edit || g.jp !== e.jp || g.learn !== e.learn) return false;
+    if (g.word === e.word) return true;
+    if (e.customTitle || e.word !== e.jp) return false;
+    const line = samples[e.i][0], start = line.indexOf(e.jp);
+    return (e.offsets[0] >= 0 && g.offsets[0] === e.offsets[0]) ||
+      (start >= 0 && start === line.lastIndexOf(e.jp));
+  });
   let error = '',
     info = '';
   if (!e.jp) info = '원문과 번역에서 표현을 드래그하거나 직접 입력하세요.';
@@ -937,13 +952,14 @@ function refresh(skip = -1) {
     ['own', 'mine'],
     ['theirs', 'pub'],
   ]) {
-    $(id).setAttribute('aria-pressed', String(e.keep === k && e.learn === e[k]));
+    const chosen = e.keep === k && e.learn === selectedMeaning(e, k, values(state.index));
+    $(id).setAttribute('aria-pressed', String(chosen));
     $(id).innerHTML =
       '<small>' +
       (k === 'mine' ? '내 번역' : '출판본') +
       '</small> ' +
       esc(e[k]) +
-      (e.keep === k && e.learn === e[k] ? icon('check') : '');
+      (chosen ? icon('check') : '');
   }
   $('preview').className = error ? 'error' : '';
   $('preview').textContent =
